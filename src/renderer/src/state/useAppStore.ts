@@ -51,6 +51,7 @@ interface AppState {
   // Player state
   currentTrack: PlayableItem | null
   playbackQueue: PlayableItem[]
+  originalQueue: PlayableItem[]
   queueIndex: number
   isPlaying: boolean
   isBuffering: boolean
@@ -115,6 +116,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   currentTrack: null,
   playbackQueue: [],
+  originalQueue: [],
   queueIndex: -1,
   isPlaying: false,
   isBuffering: false,
@@ -215,14 +217,33 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   playItem: (item, queue) => {
-    const nextQueue = queue && queue.length > 0 ? queue : [item]
+    const baseQueue = queue && queue.length > 0 ? queue : [item]
+    const { shuffle } = get()
+    if (shuffle && baseQueue.length > 1) {
+      const rest = baseQueue.filter((q) => q.id !== item.id)
+      for (let i = rest.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1))
+        ;[rest[i], rest[j]] = [rest[j], rest[i]]
+      }
+      set({
+        currentTrack: item,
+        originalQueue: baseQueue,
+        playbackQueue: [item, ...rest],
+        queueIndex: 0,
+        isPlaying: true,
+        isBuffering: true,
+        playerError: null
+      })
+      return
+    }
     const idx = Math.max(
       0,
-      nextQueue.findIndex((q) => q.id === item.id)
+      baseQueue.findIndex((q) => q.id === item.id)
     )
     set({
       currentTrack: item,
-      playbackQueue: nextQueue,
+      originalQueue: baseQueue,
+      playbackQueue: baseQueue,
       queueIndex: idx,
       isPlaying: true,
       isBuffering: true,
@@ -233,24 +254,49 @@ export const useAppStore = create<AppState>((set, get) => ({
   setIsPlaying: (playing) => set({ isPlaying: playing }),
   setIsBuffering: (buffering) => set({ isBuffering: buffering }),
   setPlayerError: (err) => set({ playerError: err }),
-  toggleShuffle: () => set((s) => ({ shuffle: !s.shuffle })),
+  toggleShuffle: () =>
+    set((s) => {
+      const nextShuffle = !s.shuffle
+      if (s.playbackQueue.length <= 1 || !s.currentTrack) {
+        return { shuffle: nextShuffle }
+      }
+      if (nextShuffle) {
+        const base = s.originalQueue.length > 0 ? s.originalQueue : s.playbackQueue
+        const rest = base.filter((q) => q.id !== s.currentTrack!.id)
+        for (let i = rest.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1))
+          ;[rest[i], rest[j]] = [rest[j], rest[i]]
+        }
+        return {
+          shuffle: true,
+          originalQueue: base,
+          playbackQueue: [s.currentTrack, ...rest],
+          queueIndex: 0
+        }
+      } else {
+        const restored = s.originalQueue.length > 0 ? s.originalQueue : s.playbackQueue
+        const idx = Math.max(
+          0,
+          restored.findIndex((q) => q.id === s.currentTrack!.id)
+        )
+        return {
+          shuffle: false,
+          playbackQueue: restored,
+          queueIndex: idx
+        }
+      }
+    }),
   cycleRepeatMode: () =>
     set((s) => ({
       repeatMode: s.repeatMode === 'off' ? 'all' : s.repeatMode === 'all' ? 'one' : 'off'
     })),
 
   playNext: () => {
-    const { playbackQueue, queueIndex, shuffle, repeatMode } = get()
+    const { playbackQueue, queueIndex, repeatMode } = get()
     if (playbackQueue.length === 0) return
 
     let nextIdx = queueIndex + 1
-    if (shuffle && playbackQueue.length > 1) {
-      let rand = Math.floor(Math.random() * playbackQueue.length)
-      if (rand === queueIndex) {
-        rand = (rand + 1) % playbackQueue.length
-      }
-      nextIdx = rand
-    } else if (nextIdx >= playbackQueue.length) {
+    if (nextIdx >= playbackQueue.length) {
       if (repeatMode === 'all') {
         nextIdx = 0
       } else {
@@ -294,12 +340,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   removeFromQueue: (index) => {
-    const { playbackQueue, queueIndex } = get()
+    const { playbackQueue, originalQueue, queueIndex } = get()
     if (index < 0 || index >= playbackQueue.length || index === queueIndex) return
+    const removed = playbackQueue[index]
     const nextQueue = playbackQueue.filter((_, i) => i !== index)
+    const nextOriginal = originalQueue.filter((item) => item.id !== removed.id)
     const nextIdx = index < queueIndex ? queueIndex - 1 : queueIndex
     set({
       playbackQueue: nextQueue,
+      originalQueue: nextOriginal,
       queueIndex: nextIdx
     })
   },

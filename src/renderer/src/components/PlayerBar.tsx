@@ -25,6 +25,7 @@ import { useAppStore } from '../state/useAppStore'
 import { formatDurationSec } from '../utils/format'
 
 type ExpandedViewMode = 'art' | 'visualizer' | 'lyrics'
+type VisualizerMode = 'bars' | 'scope' | 'alchemy' | 'battery'
 
 interface SyncedLyricLine {
   timeSec: number
@@ -86,6 +87,7 @@ export const PlayerBar: React.FC = () => {
   const [queueOpen, setQueueOpen] = useState(false)
   const [expandedOpen, setExpandedOpen] = useState(false)
   const [expandedView, setExpandedView] = useState<ExpandedViewMode>('art')
+  const [visualizerMode, setVisualizerMode] = useState<VisualizerMode>('bars')
   const [lyricsData, setLyricsData] = useState<{ syncedLyrics?: string; plainLyrics?: string } | null>(
     null
   )
@@ -333,8 +335,11 @@ export const PlayerBar: React.FC = () => {
     }
 
     const analyser = analyserRef.current!
-    const bufferLength = analyser.frequencyBinCount
-    const dataArray = new Uint8Array(bufferLength)
+    const freqLen = analyser.frequencyBinCount
+    const freqData = new Uint8Array(freqLen)
+    const timeData = new Uint8Array(analyser.fftSize)
+    const peaks = new Float32Array(48)
+    let angle = 0
     let rafId = 0
 
     const draw = (): void => {
@@ -344,18 +349,114 @@ export const PlayerBar: React.FC = () => {
 
       const width = canvas.width
       const height = canvas.height
-      ctx2d.clearRect(0, 0, width, height)
 
-      analyser.getByteFrequencyData(dataArray)
-      const barCount = Math.min(48, bufferLength)
+      if (visualizerMode === 'scope') {
+        // Classic WMP Scope with phosphor persistence trail
+        ctx2d.fillStyle = 'rgba(9, 11, 16, 0.25)'
+        ctx2d.fillRect(0, 0, width, height)
+        analyser.getByteTimeDomainData(timeData)
+
+        ctx2d.lineWidth = 2.5
+        ctx2d.strokeStyle = '#38bdf8'
+        ctx2d.shadowColor = '#38bdf8'
+        ctx2d.shadowBlur = 10
+        ctx2d.beginPath()
+
+        const slice = width / timeData.length
+        for (let i = 0; i < timeData.length; i++) {
+          const v = timeData[i] / 128.0
+          const y = (v * height) / 2
+          const x = i * slice
+          if (i === 0) ctx2d.moveTo(x, y)
+          else ctx2d.lineTo(x, y)
+        }
+        ctx2d.stroke()
+        ctx2d.shadowBlur = 0
+        return
+      }
+
+      if (visualizerMode === 'alchemy') {
+        // Classic WMP Alchemy-inspired radial orb & rotating spectrum ring
+        ctx2d.fillStyle = 'rgba(9, 11, 16, 0.22)'
+        ctx2d.fillRect(0, 0, width, height)
+        analyser.getByteFrequencyData(freqData)
+
+        const cx = width / 2
+        const cy = height / 2
+        const bass = (freqData[1] + freqData[2] + freqData[3]) / (3 * 255)
+        const baseRadius = 46 + bass * 28
+        angle += 0.008 + bass * 0.015
+
+        // Glowing center orb
+        const orb = ctx2d.createRadialGradient(cx, cy, 4, cx, cy, baseRadius * 1.4)
+        orb.addColorStop(0, 'rgba(251, 113, 133, 0.9)')
+        orb.addColorStop(0.5, 'rgba(244, 63, 94, 0.35)')
+        orb.addColorStop(1, 'rgba(56, 189, 248, 0)')
+        ctx2d.fillStyle = orb
+        ctx2d.beginPath()
+        ctx2d.arc(cx, cy, baseRadius * 1.4, 0, Math.PI * 2)
+        ctx2d.fill()
+
+        const spokes = 48
+        for (let i = 0; i < spokes; i++) {
+          const val = freqData[i % freqLen] / 255
+          const theta = angle + (i / spokes) * Math.PI * 2
+          const inner = baseRadius
+          const outer = baseRadius + 10 + val * 75
+          ctx2d.strokeStyle = i % 2 === 0 ? '#38bdf8' : '#f43f5e'
+          ctx2d.lineWidth = 3
+          ctx2d.beginPath()
+          ctx2d.moveTo(cx + Math.cos(theta) * inner, cy + Math.sin(theta) * inner)
+          ctx2d.lineTo(cx + Math.cos(theta) * outer, cy + Math.sin(theta) * outer)
+          ctx2d.stroke()
+        }
+        return
+      }
+
+      if (visualizerMode === 'battery') {
+        // Classic WMP Battery mirrored center-out plasma bars
+        ctx2d.clearRect(0, 0, width, height)
+        analyser.getByteFrequencyData(freqData)
+        const barCount = Math.min(48, freqLen)
+        const gap = 4
+        const barWidth = (width - gap * (barCount - 1)) / barCount
+        const midY = height / 2
+
+        for (let i = 0; i < barCount; i++) {
+          const val = freqData[i] / 255
+          const halfH = Math.max(3, val * (midY - 10))
+          const x = i * (barWidth + gap)
+
+          const grad = ctx2d.createLinearGradient(0, midY - halfH, 0, midY + halfH)
+          grad.addColorStop(0, '#38bdf8')
+          grad.addColorStop(0.5, '#f43f5e')
+          grad.addColorStop(1, '#38bdf8')
+          ctx2d.fillStyle = grad
+          ctx2d.beginPath()
+          ctx2d.roundRect(x, midY - halfH, barWidth, halfH * 2, 3)
+          ctx2d.fill()
+        }
+        return
+      }
+
+      // Default: 'bars' — Classic WMP Bars & Falling Peaks
+      ctx2d.clearRect(0, 0, width, height)
+      analyser.getByteFrequencyData(freqData)
+      const barCount = Math.min(48, freqLen)
       const gap = 4
       const barWidth = (width - gap * (barCount - 1)) / barCount
 
       for (let i = 0; i < barCount; i++) {
-        const val = dataArray[i] / 255
-        const barH = Math.max(4, val * (height - 16))
+        const val = freqData[i] / 255
+        const barH = Math.max(4, val * (height - 20))
         const x = i * (barWidth + gap)
         const y = height - barH
+
+        if (barH > peaks[i]) {
+          peaks[i] = barH
+        } else {
+          peaks[i] = Math.max(barH, peaks[i] - 1.2)
+        }
 
         const grad = ctx2d.createLinearGradient(0, y, 0, height)
         grad.addColorStop(0, '#38bdf8')
@@ -365,12 +466,16 @@ export const PlayerBar: React.FC = () => {
         ctx2d.beginPath()
         ctx2d.roundRect(x, y, barWidth, barH, 4)
         ctx2d.fill()
+
+        // Peak-hold cap
+        ctx2d.fillStyle = '#f3f5f9'
+        ctx2d.fillRect(x, height - peaks[i] - 4, barWidth, 3)
       }
     }
 
     draw()
     return () => cancelAnimationFrame(rafId)
-  }, [expandedOpen, expandedView, isPlaying])
+  }, [expandedOpen, expandedView, visualizerMode, isPlaying])
 
   const ownedInLibrary =
     currentTrack?.source === 'local' ||
@@ -717,6 +822,24 @@ export const PlayerBar: React.FC = () => {
 
               {expandedView === 'visualizer' && (
                 <div className="now-playing-visualizer-view">
+                  <div className="filter-pills">
+                    {(
+                      [
+                        { id: 'bars', label: 'Bars & Peaks' },
+                        { id: 'scope', label: 'Scope' },
+                        { id: 'alchemy', label: 'Alchemy' },
+                        { id: 'battery', label: 'Battery' }
+                      ] as Array<{ id: VisualizerMode; label: string }>
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        className={`pill ${visualizerMode === m.id ? 'active' : ''}`}
+                        onClick={() => setVisualizerMode(m.id)}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
                   <canvas
                     ref={canvasRef}
                     width={640}
