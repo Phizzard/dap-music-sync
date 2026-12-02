@@ -4,6 +4,7 @@ import {
   Disc3,
   Download,
   Library,
+  Loader2,
   Settings,
   Usb,
   X
@@ -18,6 +19,7 @@ import { PlayerBar } from './components/PlayerBar'
 
 export const App: React.FC = () => {
   const {
+    initialized,
     activeTab,
     setActiveTab,
     appUpdateStatus,
@@ -84,6 +86,23 @@ export const App: React.FC = () => {
 
   const isMac =
     typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent)
+
+  if (!initialized) {
+    return (
+      <div className={`app-shell ${isMac ? 'is-mac' : ''}`}>
+        <div className="startup-splash">
+          <div className="startup-logo">
+            <Disc3 size={30} />
+          </div>
+          <div className="startup-title">DAP Music Sync</div>
+          <div className="startup-sub">
+            <Loader2 size={15} className="spin" />
+            <span>Loading your library and settings...</span>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className={`app-shell ${isMac ? 'is-mac' : ''}`}>

@@ -25,6 +25,7 @@ export interface ToastMessage {
 }
 
 interface AppState {
+  initialized: boolean
   activeTab: NavTab
   setActiveTab: (tab: NavTab) => void
 
@@ -77,6 +78,7 @@ interface AppState {
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
+  initialized: false,
   activeTab: 'discover',
   setActiveTab: (tab) => set({ activeTab: tab }),
 
@@ -121,39 +123,43 @@ export const useAppStore = create<AppState>((set, get) => ({
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 
   initialize: async () => {
-    const [
-      settings,
-      streamBaseUrl,
-      appUpdateStatus,
-      binaryStatus,
-      lib,
-      jobs,
-      profiles,
-      syncProg
-    ] = await Promise.all([
-      window.api.getSettings(),
-      window.api.getStreamBaseUrl(),
-      window.api.getAppUpdateStatus(),
-      window.api.getBinaryStatus(),
-      window.api.getLibrary(),
-      window.api.getDownloadQueue(),
-      window.api.getDapProfiles(),
-      window.api.getSyncProgress()
-    ])
+    try {
+      const [
+        settings,
+        streamBaseUrl,
+        appUpdateStatus,
+        binaryStatus,
+        lib,
+        jobs,
+        profiles,
+        syncProg
+      ] = await Promise.all([
+        window.api.getSettings(),
+        window.api.getStreamBaseUrl(),
+        window.api.getAppUpdateStatus(),
+        window.api.getBinaryStatus(),
+        window.api.getLibrary(),
+        window.api.getDownloadQueue(),
+        window.api.getDapProfiles(),
+        window.api.getSyncProgress()
+      ])
 
-    set({
-      settings,
-      streamBaseUrl,
-      appUpdateStatus,
-      quickFormat: settings.defaultFormat,
-      quickQuality: settings.defaultQuality,
-      binaryStatus,
-      tracks: lib.tracks,
-      playlists: lib.playlists,
-      downloadJobs: jobs,
-      dapProfiles: profiles,
-      syncProgress: syncProg
-    })
+      set({
+        settings,
+        streamBaseUrl,
+        appUpdateStatus,
+        quickFormat: settings.defaultFormat,
+        quickQuality: settings.defaultQuality,
+        binaryStatus,
+        tracks: lib.tracks,
+        playlists: lib.playlists,
+        downloadJobs: jobs,
+        dapProfiles: profiles,
+        syncProgress: syncProg
+      })
+    } finally {
+      set({ initialized: true })
+    }
 
     window.api.onAppUpdateStatus((nextStatus) => {
       set({ appUpdateStatus: nextStatus })
