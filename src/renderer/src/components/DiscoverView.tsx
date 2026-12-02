@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
   ArrowLeft,
   Check,
+  ChevronDown,
   Disc,
   Download,
   Link2,
@@ -57,6 +58,14 @@ export const DiscoverView: React.FC = () => {
   const [loadingCollection, setLoadingCollection] = useState(false)
   const [selectedVideoIds, setSelectedVideoIds] = useState<Set<string>>(new Set())
   const [saveAsLibraryPlaylist, setSaveAsLibraryPlaylist] = useState(false)
+  const [formatMenuVideoId, setFormatMenuVideoId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!formatMenuVideoId) return
+    const close = (): void => setFormatMenuVideoId(null)
+    window.addEventListener('click', close)
+    return () => window.removeEventListener('click', close)
+  }, [formatMenuVideoId])
 
   const isUrlInput = useMemo(() => isLikelyYoutubeUrl(query), [query])
 
@@ -224,13 +233,51 @@ export const DiscoverView: React.FC = () => {
                 : `${activeJob.progress}%`}
             </span>
           ) : owned ? (
-            <span
-              className="owned-pill clickable"
-              onClick={() => handlePlayRemoteOrLocal(track, contextList)}
-              title="Saved in your Library — click to play local file"
+            <div
+              className="owned-pill-group"
+              onClick={(e) => e.stopPropagation()}
             >
-              <Check size={13} /> In Library ({owned.format})
-            </span>
+              <span
+                className="owned-pill clickable"
+                onClick={() => handlePlayRemoteOrLocal(track, contextList)}
+                title="Saved in your Library — click to play local file"
+              >
+                <Check size={13} /> In Library ({owned.format})
+              </span>
+              <button
+                type="button"
+                className="owned-pill-dropdown-btn"
+                title="Re-download in another format"
+                onClick={() =>
+                  setFormatMenuVideoId((cur) => (cur === track.videoId ? null : track.videoId))
+                }
+              >
+                <ChevronDown size={13} />
+              </button>
+
+              {formatMenuVideoId === track.videoId && (
+                <div className="format-dropdown-menu">
+                  <div className="format-dropdown-label">Re-download as:</div>
+                  {(['flac', 'mp3', 'm4a', 'opus'] as AudioFormat[]).map((fmt) => {
+                    const isCurrentFmt = owned.format.toUpperCase() === fmt.toUpperCase()
+                    return (
+                      <button
+                        key={fmt}
+                        type="button"
+                        className={`format-dropdown-item ${isCurrentFmt ? 'current' : ''}`}
+                        onClick={() => {
+                          setFormatMenuVideoId(null)
+                          enqueueRemoteTracks([track], { format: fmt })
+                        }}
+                      >
+                        <span>{fmt.toUpperCase()}</span>
+                        {isCurrentFmt && <Check size={12} />}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
           ) : (
             <button
               className="btn btn-primary btn-sm"

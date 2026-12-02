@@ -327,12 +327,23 @@ export class DapSyncService {
       }
     }
 
+    const desiredBasePaths = new Set(
+      [...desiredRelPaths].map((rel) => {
+        const extLen = path.posix.extname(rel).length
+        return extLen > 0 ? rel.slice(0, -extLen).toLowerCase() : rel.toLowerCase()
+      })
+    )
+
     const toRemoveRelativePaths: string[] = []
-    if (profile.mirrorDeletions && fs.existsSync(profile.targetPath)) {
+    if (fs.existsSync(profile.targetPath)) {
       const manifest = await this.readManifest(profile.targetPath)
       if (manifest && Array.isArray(manifest.syncedRelativePaths)) {
         for (const oldRel of manifest.syncedRelativePaths) {
-          if (!desiredRelPaths.has(oldRel)) {
+          if (desiredRelPaths.has(oldRel)) continue
+          const extLen = path.posix.extname(oldRel).length
+          const oldBase = (extLen > 0 ? oldRel.slice(0, -extLen) : oldRel).toLowerCase()
+          const isStaleFormatSibling = desiredBasePaths.has(oldBase)
+          if (profile.mirrorDeletions || isStaleFormatSibling) {
             const fullOld = path.join(profile.targetPath, ...oldRel.split('/'))
             if (fs.existsSync(fullOld)) {
               toRemoveRelativePaths.push(oldRel)
@@ -508,9 +519,9 @@ export class DapSyncService {
         relPathByTrackId.set(t.id, relPosix)
       }
 
-      // Mirror cleanup (only files tracked by our manifest)
+      // Mirror & stale-format cleanup (only files tracked by our manifest)
       let removedFiles = 0
-      if (profile.mirrorDeletions && plan.toRemoveRelativePaths.length > 0) {
+      if (plan.toRemoveRelativePaths.length > 0) {
         this.emitProgress({
           active: true,
           profileId,

@@ -1717,3 +1717,78 @@ code {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* In Library Re-download Dropdown */
+.owned-pill-group {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: var(--green-soft);
+}
+
+.owned-pill-group .owned-pill {
+  background: transparent;
+  padding-right: 6px;
+}
+
+.owned-pill-dropdown-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-left: 1px solid rgba(34, 197, 94, 0.25);
+  background: transparent;
+  color: var(--green);
+  padding: 4px 8px 4px 6px;
+  border-radius: 0 999px 999px 0;
+  cursor: pointer;
+}
+
+.owned-pill-dropdown-btn:hover {
+  background: rgba(34, 197, 94, 0.16);
+}
+
+.format-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 155px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  padding: 5px;
+  z-index: 40;
+}
+
+.format-dropdown-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 4px 8px 5px;
+  font-weight: 600;
+}
+
+.format-dropdown-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  padding: 6px 8px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.format-dropdown-item:hover {
+  background: var(--bg-surface-hover);
+}
+
+.format-dropdown-item.current {
+  color: var(--green);
+}

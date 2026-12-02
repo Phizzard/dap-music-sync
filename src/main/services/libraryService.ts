@@ -276,6 +276,10 @@ export class LibraryService {
     }
 
     if (existingIdx >= 0) {
+      const oldPath = tracks[existingIdx].filePath
+      if (oldPath && path.resolve(oldPath) !== path.resolve(destPath) && fs.existsSync(oldPath)) {
+        await fsp.unlink(oldPath).catch(() => {})
+      }
       tracks[existingIdx] = record
     } else {
       tracks.unshift(record)
