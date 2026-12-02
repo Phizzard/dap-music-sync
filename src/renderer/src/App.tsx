@@ -28,6 +28,7 @@ export const App: React.FC = () => {
     syncProgress,
     toasts,
     dismissToast,
+    winampMode,
     initialize
   } = useAppStore()
 
@@ -105,8 +106,8 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className={`app-shell ${isMac ? 'is-mac' : ''}`}>
-      <div className="workspace-row">
+    <div className={`app-shell ${isMac ? 'is-mac' : ''} ${winampMode ? 'winamp-shell' : ''}`}>
+      <div className="workspace-row" style={{ display: winampMode ? 'none' : undefined }}>
         {/* Left Navigation Sidebar */}
         <aside className="sidebar">
           <div className="brand">
@@ -209,16 +210,18 @@ export const App: React.FC = () => {
       <PlayerBar />
 
       {/* Toast Stack */}
-      <div className="toast-stack">
-        {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.tone}`}>
-            <span>{t.text}</span>
-            <button className="icon-btn" onClick={() => dismissToast(t.id)}>
-              <X size={14} />
-            </button>
-          </div>
-        ))}
-      </div>
+      {!winampMode && (
+        <div className="toast-stack">
+          {toasts.map((t) => (
+            <div key={t.id} className={`toast ${t.tone}`}>
+              <span>{t.text}</span>
+              <button className="icon-btn" onClick={() => dismissToast(t.id)}>
+                <X size={14} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

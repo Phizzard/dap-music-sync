@@ -288,6 +288,7 @@ export interface ElectronApi {
   pickBinaryFile: (title?: string) => Promise<string | null>
   showItemInFolder: (filePath: string) => Promise<void>
   openPath: (folderPath: string) => Promise<void>
+  setWinampMode: (enabled: boolean) => Promise<void>
 
   // Binaries
   getBinaryStatus: () => Promise<BinaryStatus>

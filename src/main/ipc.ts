@@ -93,6 +93,30 @@ export function registerIpcHandlers(services: {
     if (folderPath) await shell.openPath(folderPath)
   })
 
+  let savedWindowBounds: Electron.Rectangle | null = null
+  ipcMain.handle('window:setWinampMode', (event, enabled: boolean) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win || win.isDestroyed()) return
+    if (enabled) {
+      if (!savedWindowBounds) {
+        savedWindowBounds = win.getBounds()
+      }
+      if (win.isMaximized()) win.unmaximize()
+      win.setMinimumSize(380, 48)
+      win.setSize(540, 48)
+      win.setAlwaysOnTop(true, 'floating')
+    } else {
+      win.setAlwaysOnTop(false)
+      win.setMinimumSize(980, 680)
+      if (savedWindowBounds) {
+        win.setBounds(savedWindowBounds)
+        savedWindowBounds = null
+      } else {
+        win.setSize(1320, 860)
+      }
+    }
+  })
+
   // Binaries
   ipcMain.handle('binaries:status', () => binaryManager.getStatus(true))
   ipcMain.handle('binaries:install', () => binaryManager.installMissingBinaries())

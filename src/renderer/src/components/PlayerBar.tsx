@@ -61,10 +61,12 @@ export const PlayerBar: React.FC = () => {
     playerError,
     shuffle,
     repeatMode,
+    winampMode,
     tracks,
     setIsPlaying,
     setIsBuffering,
     setPlayerError,
+    setWinampMode,
     toggleShuffle,
     cycleRepeatMode,
     playNext,
@@ -89,11 +91,6 @@ export const PlayerBar: React.FC = () => {
   const [expandedOpen, setExpandedOpen] = useState(false)
   const [expandedView, setExpandedView] = useState<ExpandedViewMode>('art')
   const [visualizerMode, setVisualizerMode] = useState<VisualizerMode>('bars')
-  const [winampMode, setWinampMode] = useState(false)
-  const [winampPos, setWinampPos] = useState({ x: 260, y: 18 })
-  const winampDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
-    null
-  )
   const [lyricsData, setLyricsData] = useState<{ syncedLyrics?: string; plainLyrics?: string } | null>(
     null
   )
@@ -718,392 +715,225 @@ export const PlayerBar: React.FC = () => {
         }}
       />
 
-      {/* Left: Track Info */}
-      <div
-        className={`player-track ${currentTrack ? 'clickable' : ''}`}
-        onClick={() => {
-          if (currentTrack) setExpandedOpen((o) => !o)
-        }}
-        title={currentTrack ? 'Click to expand Now Playing' : undefined}
-      >
-        {currentTrack ? (
-          <>
-            <div className="player-thumb">
-              {currentTrack.thumbnailUrl ? (
-                <img src={currentTrack.thumbnailUrl} alt={currentTrack.title} />
-              ) : (
-                <Disc3 size={24} className="muted-icon" />
-              )}
-            </div>
-            <div className="player-meta">
-              <div className="player-title-row">
-                <span className="player-title" title={currentTrack.title}>
-                  {currentTrack.title}
-                </span>
-                <span
-                  className={`source-pill ${currentTrack.source === 'local' ? 'local' : 'preview'}`}
-                >
-                  {currentTrack.source === 'local' ? 'LIBRARY' : 'PREVIEW'}
-                </span>
-              </div>
-              <div className="player-artist">
-                {currentTrack.artist}
-                {currentTrack.album ? ` · ${currentTrack.album}` : ''}
-              </div>
-              {playerError && <div className="player-error">{playerError}</div>}
-            </div>
-          </>
-        ) : (
-          <div className="player-empty">
-            <Disc3 size={22} className="muted-icon" />
-            <span>Click play on any search result or library song to listen</span>
-          </div>
-        )}
-      </div>
-
-      {/* Center: Transport & Seek */}
-      <div className="player-center">
-        <div className="player-controls">
-          <button
-            className={`icon-btn ${shuffle ? 'active' : ''}`}
-            disabled={!currentTrack}
-            onClick={toggleShuffle}
-            title={shuffle ? 'Shuffle: On' : 'Shuffle: Off'}
-          >
-            <Shuffle size={15} />
-          </button>
-          <button
-            className="icon-btn"
-            disabled={!currentTrack || queueIndex <= 0}
-            onClick={playPrev}
-            title="Previous"
-          >
-            <SkipBack size={18} />
-          </button>
-          <button
-            className="play-main-btn"
-            disabled={!currentTrack}
-            onClick={() => setIsPlaying(!isPlaying)}
-            title={isPlaying ? 'Pause' : 'Play'}
-          >
-            {isBuffering ? (
-              <Loader2 size={20} className="spin" />
-            ) : isPlaying ? (
-              <Pause size={20} />
-            ) : (
-              <Play size={20} style={{ marginLeft: 2 }} />
-            )}
-          </button>
-          <button
-            className="icon-btn"
-            disabled={
-              !currentTrack ||
-              (!shuffle && repeatMode !== 'all' && queueIndex >= playbackQueue.length - 1)
-            }
-            onClick={playNext}
-            title="Next"
-          >
-            <SkipForward size={18} />
-          </button>
-          <button
-            className={`icon-btn ${repeatMode !== 'off' ? 'active' : ''}`}
-            disabled={!currentTrack}
-            onClick={cycleRepeatMode}
-            title={
-              repeatMode === 'off'
-                ? 'Repeat: Off'
-                : repeatMode === 'all'
-                  ? 'Repeat: All'
-                  : 'Repeat: One'
-            }
-          >
-            {repeatMode === 'one' ? <Repeat1 size={15} /> : <Repeat size={15} />}
-          </button>
-        </div>
-
-        <div className="player-scrubber">
-          <span className="time-label">{formatDurationSec(currentTime)}</span>
-          <input
-            type="range"
-            min={0}
-            max={Math.max(duration, 1)}
-            step={0.25}
-            value={Math.min(currentTime, Math.max(duration, 1))}
-            disabled={!currentTrack || duration <= 0}
-            onChange={handleSeek}
-          />
-          <span className="time-label">{formatDurationSec(duration)}</span>
-        </div>
-      </div>
-
-      {/* Right: Quick Download, Expand & Volume */}
-      <div className="player-right">
-        {currentTrack && currentTrack.source === 'remote' && currentTrack.videoId && (
-          ownedInLibrary ? (
-            <span className="owned-pill" title="Already saved in your Library">
-              <Check size={14} /> Saved
-            </span>
-          ) : (
-            <button
-              className="btn btn-secondary btn-sm"
-              onClick={() =>
-                enqueueRemoteTracks([
-                  {
-                    videoId: currentTrack.videoId!,
-                    url:
-                      currentTrack.remoteUrl ||
-                      `https://music.youtube.com/watch?v=${currentTrack.videoId}`,
-                    title: currentTrack.title,
-                    artist: currentTrack.artist,
-                    album: currentTrack.album,
-                    durationSec: currentTrack.durationSec,
-                    thumbnailUrl: currentTrack.thumbnailUrl
-                  }
-                ])
-              }
-            >
-              <Download size={14} /> Save to Library
-            </button>
-          )
-        )}
-
-        <button
-          className={`icon-btn ${queueOpen && !expandedOpen ? 'active' : ''}`}
-          disabled={playbackQueue.length === 0}
-          onClick={() => {
-            if (expandedOpen) setExpandedOpen(false)
-            setQueueOpen((o) => !o)
-          }}
-          title={`Up Next Queue (${playbackQueue.length})`}
-        >
-          <ListMusic size={17} />
-        </button>
-
-        <button
-          className={`icon-btn ${winampMode ? 'active' : ''}`}
-          disabled={!currentTrack}
-          onClick={() => setWinampMode((w) => !w)}
-          title={winampMode ? 'Close Winamp Mini Bar' : 'Open Winamp Mini Overlay'}
-        >
-          <PictureInPicture2 size={17} />
-        </button>
-
-        <button
-          className={`icon-btn ${expandedOpen ? 'active' : ''}`}
-          disabled={!currentTrack}
-          onClick={() => {
-            setQueueOpen(false)
-            setExpandedOpen((o) => !o)
-          }}
-          title={expandedOpen ? 'Minimize Now Playing' : 'Expand Now Playing'}
-        >
-          {expandedOpen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
-        </button>
-
-        <div className="volume-box">
-          <button
-            className="icon-btn"
-            onClick={() => setMuted(!muted)}
-            title={muted ? 'Unmute' : 'Mute'}
-          >
-            {muted || volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
-          </button>
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.02}
-            value={muted ? 0 : volume}
-            onChange={(e) => {
-              setMuted(false)
-              setVolume(parseFloat(e.target.value))
+      {!winampMode && (
+        <>
+          {/* Left: Track Info */}
+          <div
+            className={`player-track ${currentTrack ? 'clickable' : ''}`}
+            onClick={() => {
+              if (currentTrack) setExpandedOpen((o) => !o)
             }}
-          />
-        </div>
-      </div>
-
-      {queueOpen && !expandedOpen && playbackQueue.length > 0 && (
-        <div className="queue-drawer">
-          <div className="queue-drawer-header">
-            <span>Up Next ({playbackQueue.length})</span>
-            <button className="icon-btn" onClick={() => setQueueOpen(false)} title="Close Queue">
-              <X size={15} />
-            </button>
-          </div>
-          <div className="queue-drawer-list">
-            {playbackQueue.map((item, idx) => {
-              const isCurrent = idx === queueIndex
-              return (
-                <div
-                  key={`${item.id}-${idx}`}
-                  className={`queue-drawer-item ${isCurrent ? 'active' : ''}`}
-                  onClick={() => jumpToQueueIndex(idx)}
-                >
-                  <div className="queue-drawer-info">
-                    <div className="queue-drawer-title">{item.title}</div>
-                    <div className="queue-drawer-sub">{item.artist}</div>
-                  </div>
-                  {!isCurrent && (
-                    <button
-                      className="icon-btn"
-                      title="Remove from queue"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        removeFromQueue(idx)
-                      }}
-                    >
-                      <X size={13} />
-                    </button>
+            title={currentTrack ? 'Click to expand Now Playing' : undefined}
+          >
+            {currentTrack ? (
+              <>
+                <div className="player-thumb">
+                  {currentTrack.thumbnailUrl ? (
+                    <img src={currentTrack.thumbnailUrl} alt={currentTrack.title} />
+                  ) : (
+                    <Disc3 size={24} className="muted-icon" />
                   )}
                 </div>
-              )
-            })}
+                <div className="player-meta">
+                  <div className="player-title-row">
+                    <span className="player-title" title={currentTrack.title}>
+                      {currentTrack.title}
+                    </span>
+                    <span
+                      className={`source-pill ${currentTrack.source === 'local' ? 'local' : 'preview'}`}
+                    >
+                      {currentTrack.source === 'local' ? 'LIBRARY' : 'PREVIEW'}
+                    </span>
+                  </div>
+                  <div className="player-artist">
+                    {currentTrack.artist}
+                    {currentTrack.album ? ` · ${currentTrack.album}` : ''}
+                  </div>
+                  {playerError && <div className="player-error">{playerError}</div>}
+                </div>
+              </>
+            ) : (
+              <div className="player-empty">
+                <Disc3 size={22} className="muted-icon" />
+                <span>Click play on any search result or library song to listen</span>
+              </div>
+            )}
           </div>
-        </div>
-      )}
 
-      {expandedOpen && currentTrack && (
-        <div className="now-playing-overlay">
-          <div className="now-playing-topbar">
-            <div className="filter-pills">
+          {/* Center: Transport & Seek */}
+          <div className="player-center">
+            <div className="player-controls">
               <button
-                className={`pill ${expandedView === 'art' ? 'active' : ''}`}
-                onClick={() => setExpandedView('art')}
+                className={`icon-btn ${shuffle ? 'active' : ''}`}
+                disabled={!currentTrack}
+                onClick={toggleShuffle}
+                title={shuffle ? 'Shuffle: On' : 'Shuffle: Off'}
               >
-                <ImageIcon size={14} /> Song Art
+                <Shuffle size={15} />
               </button>
               <button
-                className={`pill ${expandedView === 'visualizer' ? 'active' : ''}`}
-                onClick={() => setExpandedView('visualizer')}
+                className="icon-btn"
+                disabled={!currentTrack || queueIndex <= 0}
+                onClick={playPrev}
+                title="Previous"
               >
-                <AudioWaveform size={14} /> Visualizer
+                <SkipBack size={18} />
               </button>
               <button
-                className={`pill ${expandedView === 'lyrics' ? 'active' : ''}`}
-                onClick={() => setExpandedView('lyrics')}
+                className="play-main-btn"
+                disabled={!currentTrack}
+                onClick={() => setIsPlaying(!isPlaying)}
+                title={isPlaying ? 'Pause' : 'Play'}
               >
-                <FileText size={14} /> Lyrics
+                {isBuffering ? (
+                  <Loader2 size={20} className="spin" />
+                ) : isPlaying ? (
+                  <Pause size={20} />
+                ) : (
+                  <Play size={20} style={{ marginLeft: 2 }} />
+                )}
+              </button>
+              <button
+                className="icon-btn"
+                disabled={
+                  !currentTrack ||
+                  (!shuffle && repeatMode !== 'all' && queueIndex >= playbackQueue.length - 1)
+                }
+                onClick={playNext}
+                title="Next"
+              >
+                <SkipForward size={18} />
+              </button>
+              <button
+                className={`icon-btn ${repeatMode !== 'off' ? 'active' : ''}`}
+                disabled={!currentTrack}
+                onClick={cycleRepeatMode}
+                title={
+                  repeatMode === 'off'
+                    ? 'Repeat: Off'
+                    : repeatMode === 'all'
+                      ? 'Repeat: All'
+                      : 'Repeat: One'
+                }
+              >
+                {repeatMode === 'one' ? <Repeat1 size={15} /> : <Repeat size={15} />}
               </button>
             </div>
+
+            <div className="player-scrubber">
+              <span className="time-label">{formatDurationSec(currentTime)}</span>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(duration, 1)}
+                step={0.25}
+                value={Math.min(currentTime, Math.max(duration, 1))}
+                disabled={!currentTrack || duration <= 0}
+                onChange={handleSeek}
+              />
+              <span className="time-label">{formatDurationSec(duration)}</span>
+            </div>
+          </div>
+
+          {/* Right: Quick Download, Expand & Volume */}
+          <div className="player-right">
+            {currentTrack && currentTrack.source === 'remote' && currentTrack.videoId && (
+              ownedInLibrary ? (
+                <span className="owned-pill" title="Already saved in your Library">
+                  <Check size={14} /> Saved
+                </span>
+              ) : (
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    enqueueRemoteTracks([
+                      {
+                        videoId: currentTrack.videoId!,
+                        url:
+                          currentTrack.remoteUrl ||
+                          `https://music.youtube.com/watch?v=${currentTrack.videoId}`,
+                        title: currentTrack.title,
+                        artist: currentTrack.artist,
+                        album: currentTrack.album,
+                        durationSec: currentTrack.durationSec,
+                        thumbnailUrl: currentTrack.thumbnailUrl
+                      }
+                    ])
+                  }
+                >
+                  <Download size={14} /> Save to Library
+                </button>
+              )
+            )}
 
             <button
-              className="btn btn-ghost btn-sm"
-              onClick={() => setExpandedOpen(false)}
-              title="Minimize Now Playing"
+              className={`icon-btn ${queueOpen && !expandedOpen ? 'active' : ''}`}
+              disabled={playbackQueue.length === 0}
+              onClick={() => {
+                if (expandedOpen) setExpandedOpen(false)
+                setQueueOpen((o) => !o)
+              }}
+              title={`Up Next Queue (${playbackQueue.length})`}
             >
-              <Minimize2 size={15} /> Minimize
+              <ListMusic size={17} />
             </button>
+
+            <button
+              className={`icon-btn ${winampMode ? 'active' : ''}`}
+              disabled={!currentTrack}
+              onClick={() => {
+                setQueueOpen(false)
+                setExpandedOpen(false)
+                setWinampMode(true)
+              }}
+              title="Switch to Winamp Mini Window"
+            >
+              <PictureInPicture2 size={17} />
+            </button>
+
+            <button
+              className={`icon-btn ${expandedOpen ? 'active' : ''}`}
+              disabled={!currentTrack}
+              onClick={() => {
+                setQueueOpen(false)
+                setExpandedOpen((o) => !o)
+              }}
+              title={expandedOpen ? 'Minimize Now Playing' : 'Expand Now Playing'}
+            >
+              {expandedOpen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+            </button>
+
+            <div className="volume-box">
+              <button
+                className="icon-btn"
+                onClick={() => setMuted(!muted)}
+                title={muted ? 'Unmute' : 'Mute'}
+              >
+                {muted || volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={muted ? 0 : volume}
+                onChange={(e) => {
+                  setMuted(false)
+                  setVolume(parseFloat(e.target.value))
+                }}
+              />
+            </div>
           </div>
 
-          <div className="now-playing-body">
-            <div className="now-playing-stage">
-              {expandedView === 'art' && (
-                <div className="now-playing-art-view">
-                  <div className="now-playing-artwork">
-                    {currentTrack.thumbnailUrl ? (
-                      <img src={currentTrack.thumbnailUrl} alt={currentTrack.title} />
-                    ) : (
-                      <Disc3 size={72} className="muted-icon" />
-                    )}
-                  </div>
-                  <div className="now-playing-caption">
-                    <h2>{currentTrack.title}</h2>
-                    <p>
-                      {currentTrack.artist}
-                      {currentTrack.album ? ` · ${currentTrack.album}` : ''}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {expandedView === 'visualizer' && (
-                <div className="now-playing-visualizer-view">
-                  <div className="filter-pills">
-                    {(
-                      [
-                        { id: 'bars', label: 'Bars & Peaks' },
-                        { id: 'scope', label: 'Scope' },
-                        { id: 'alchemy', label: 'Alchemy' },
-                        { id: 'battery', label: 'Battery' },
-                        { id: 'rhythm', label: 'Rhythm Game' }
-                      ] as Array<{ id: VisualizerMode; label: string }>
-                    ).map((m) => (
-                      <button
-                        key={m.id}
-                        className={`pill ${visualizerMode === m.id ? 'active' : ''}`}
-                        onClick={() => setVisualizerMode(m.id)}
-                      >
-                        {m.label}
-                      </button>
-                    ))}
-                  </div>
-                  <canvas
-                    ref={canvasRef}
-                    width={640}
-                    height={260}
-                    className="visualizer-canvas"
-                  />
-                  <div className="now-playing-caption">
-                    <h2>{currentTrack.title}</h2>
-                    <p>
-                      {currentTrack.artist}
-                      {currentTrack.album ? ` · ${currentTrack.album}` : ''}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {expandedView === 'lyrics' && (
-                <div className="now-playing-lyrics-view">
-                  {lyricsLoading ? (
-                    <div className="lyrics-empty">
-                      <Loader2 size={22} className="spin" />
-                      <span>Searching for lyrics...</span>
-                    </div>
-                  ) : syncedLines.length > 0 ? (
-                    <div className="lyrics-scroll">
-                      {syncedLines.map((line, i) => {
-                        const isActive = i === activeLyricIndex
-                        return (
-                          <div
-                            key={`${line.timeSec}-${i}`}
-                            ref={isActive ? activeLyricRef : undefined}
-                            className={`lyric-line synced ${isActive ? 'active' : ''}`}
-                            onClick={() => {
-                              if (audioRef.current) {
-                                audioRef.current.currentTime = line.timeSec
-                                setCurrentTime(line.timeSec)
-                              }
-                            }}
-                          >
-                            {line.text}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  ) : lyricsData?.plainLyrics ? (
-                    <div className="lyrics-scroll">
-                      {lyricsData.plainLyrics.split(/\r?\n/).map((line, i) => (
-                        <div key={i} className="lyric-line">
-                          {line || '\u00A0'}
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="lyrics-empty">
-                      <FileText size={28} className="muted-icon" />
-                      <span>No lyrics found for "{currentTrack.title}".</span>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <aside className="now-playing-queue">
-              <div className="now-playing-queue-header">
+          {queueOpen && !expandedOpen && playbackQueue.length > 0 && (
+            <div className="queue-drawer">
+              <div className="queue-drawer-header">
                 <span>Up Next ({playbackQueue.length})</span>
+                <button className="icon-btn" onClick={() => setQueueOpen(false)} title="Close Queue">
+                  <X size={15} />
+                </button>
               </div>
-              <div className="now-playing-queue-list">
+              <div className="queue-drawer-list">
                 {playbackQueue.map((item, idx) => {
                   const isCurrent = idx === queueIndex
                   return (
@@ -1132,53 +962,206 @@ export const PlayerBar: React.FC = () => {
                   )
                 })}
               </div>
-            </aside>
-          </div>
-        </div>
+            </div>
+          )}
+
+          {expandedOpen && currentTrack && (
+            <div className="now-playing-overlay">
+              <div className="now-playing-topbar">
+                <div className="filter-pills">
+                  <button
+                    className={`pill ${expandedView === 'art' ? 'active' : ''}`}
+                    onClick={() => setExpandedView('art')}
+                  >
+                    <ImageIcon size={14} /> Song Art
+                  </button>
+                  <button
+                    className={`pill ${expandedView === 'visualizer' ? 'active' : ''}`}
+                    onClick={() => setExpandedView('visualizer')}
+                  >
+                    <AudioWaveform size={14} /> Visualizer
+                  </button>
+                  <button
+                    className={`pill ${expandedView === 'lyrics' ? 'active' : ''}`}
+                    onClick={() => setExpandedView('lyrics')}
+                  >
+                    <FileText size={14} /> Lyrics
+                  </button>
+                </div>
+
+                <button
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setExpandedOpen(false)}
+                  title="Minimize Now Playing"
+                >
+                  <Minimize2 size={15} /> Minimize
+                </button>
+              </div>
+
+              <div className="now-playing-body">
+                <div className="now-playing-stage">
+                  {expandedView === 'art' && (
+                    <div className="now-playing-art-view">
+                      <div className="now-playing-artwork">
+                        {currentTrack.thumbnailUrl ? (
+                          <img src={currentTrack.thumbnailUrl} alt={currentTrack.title} />
+                        ) : (
+                          <Disc3 size={72} className="muted-icon" />
+                        )}
+                      </div>
+                      <div className="now-playing-caption">
+                        <h2>{currentTrack.title}</h2>
+                        <p>
+                          {currentTrack.artist}
+                          {currentTrack.album ? ` · ${currentTrack.album}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {expandedView === 'visualizer' && (
+                    <div className="now-playing-visualizer-view">
+                      <div className="filter-pills">
+                        {(
+                          [
+                            { id: 'bars', label: 'Bars & Peaks' },
+                            { id: 'scope', label: 'Scope' },
+                            { id: 'alchemy', label: 'Alchemy' },
+                            { id: 'battery', label: 'Battery' },
+                            { id: 'rhythm', label: 'Rhythm Game' }
+                          ] as Array<{ id: VisualizerMode; label: string }>
+                        ).map((m) => (
+                          <button
+                            key={m.id}
+                            className={`pill ${visualizerMode === m.id ? 'active' : ''}`}
+                            onClick={() => setVisualizerMode(m.id)}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                      <canvas
+                        ref={canvasRef}
+                        width={640}
+                        height={260}
+                        className="visualizer-canvas"
+                      />
+                      <div className="now-playing-caption">
+                        <h2>{currentTrack.title}</h2>
+                        <p>
+                          {currentTrack.artist}
+                          {currentTrack.album ? ` · ${currentTrack.album}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {expandedView === 'lyrics' && (
+                    <div className="now-playing-lyrics-view">
+                      {lyricsLoading ? (
+                        <div className="lyrics-empty">
+                          <Loader2 size={22} className="spin" />
+                          <span>Searching for lyrics...</span>
+                        </div>
+                      ) : syncedLines.length > 0 ? (
+                        <div className="lyrics-scroll">
+                          {syncedLines.map((line, i) => {
+                            const isActive = i === activeLyricIndex
+                            return (
+                              <div
+                                key={`${line.timeSec}-${i}`}
+                                ref={isActive ? activeLyricRef : undefined}
+                                className={`lyric-line synced ${isActive ? 'active' : ''}`}
+                                onClick={() => {
+                                  if (audioRef.current) {
+                                    audioRef.current.currentTime = line.timeSec
+                                    setCurrentTime(line.timeSec)
+                                  }
+                                }}
+                              >
+                                {line.text}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      ) : lyricsData?.plainLyrics ? (
+                        <div className="lyrics-scroll">
+                          {lyricsData.plainLyrics.split(/\r?\n/).map((line, i) => (
+                            <div key={i} className="lyric-line">
+                              {line || '\u00A0'}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="lyrics-empty">
+                          <FileText size={28} className="muted-icon" />
+                          <span>No lyrics found for "{currentTrack.title}".</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <aside className="now-playing-queue">
+                  <div className="now-playing-queue-header">
+                    <span>Up Next ({playbackQueue.length})</span>
+                  </div>
+                  <div className="now-playing-queue-list">
+                    {playbackQueue.map((item, idx) => {
+                      const isCurrent = idx === queueIndex
+                      return (
+                        <div
+                          key={`${item.id}-${idx}`}
+                          className={`queue-drawer-item ${isCurrent ? 'active' : ''}`}
+                          onClick={() => jumpToQueueIndex(idx)}
+                        >
+                          <div className="queue-drawer-info">
+                            <div className="queue-drawer-title">{item.title}</div>
+                            <div className="queue-drawer-sub">{item.artist}</div>
+                          </div>
+                          {!isCurrent && (
+                            <button
+                              className="icon-btn"
+                              title="Remove from queue"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                removeFromQueue(idx)
+                              }}
+                            >
+                              <X size={13} />
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </aside>
+              </div>
+            </div>
+          )}
+        </>
       )}
 
-      {winampMode && currentTrack && (
-        <div
-          className="winamp-overlay"
-          style={{ left: winampPos.x, top: winampPos.y }}
-          onMouseDown={(e) => {
-            if ((e.target as HTMLElement).closest('button')) return
-            winampDragRef.current = {
-              startX: e.clientX,
-              startY: e.clientY,
-              origX: winampPos.x,
-              origY: winampPos.y
-            }
-            const onMove = (ev: MouseEvent): void => {
-              if (!winampDragRef.current) return
-              setWinampPos({
-                x: Math.max(8, winampDragRef.current.origX + (ev.clientX - winampDragRef.current.startX)),
-                y: Math.max(8, winampDragRef.current.origY + (ev.clientY - winampDragRef.current.startY))
-              })
-            }
-            const onUp = (): void => {
-              winampDragRef.current = null
-              window.removeEventListener('mousemove', onMove)
-              window.removeEventListener('mouseup', onUp)
-            }
-            window.addEventListener('mousemove', onMove)
-            window.addEventListener('mouseup', onUp)
-          }}
-        >
+      {winampMode && (
+        <div className="winamp-overlay">
           <div className="winamp-lcd">
             <span className={`winamp-led ${isPlaying ? 'on' : ''}`} />
             <span className="winamp-time">
               {formatDurationSec(currentTime)}/{formatDurationSec(duration)}
             </span>
           </div>
-          <div className="winamp-track" title={`${currentTrack.title} — ${currentTrack.artist}`}>
+          <div
+            className="winamp-track"
+            title={currentTrack ? `${currentTrack.title} — ${currentTrack.artist}` : 'DAP Music Sync'}
+          >
             <span>
-              {currentTrack.title} — {currentTrack.artist}
+              {currentTrack ? `${currentTrack.title} — ${currentTrack.artist}` : 'DAP Music Sync'}
             </span>
           </div>
           <div className="winamp-controls">
             <button
               className={`winamp-btn ${shuffle ? 'active' : ''}`}
+              disabled={!currentTrack}
               onClick={toggleShuffle}
               title="Shuffle"
             >
@@ -1186,7 +1169,7 @@ export const PlayerBar: React.FC = () => {
             </button>
             <button
               className="winamp-btn"
-              disabled={queueIndex <= 0}
+              disabled={!currentTrack || queueIndex <= 0}
               onClick={playPrev}
               title="Previous"
             >
@@ -1194,6 +1177,7 @@ export const PlayerBar: React.FC = () => {
             </button>
             <button
               className="winamp-btn"
+              disabled={!currentTrack}
               onClick={() => setIsPlaying(!isPlaying)}
               title={isPlaying ? 'Pause' : 'Play'}
             >
@@ -1201,7 +1185,10 @@ export const PlayerBar: React.FC = () => {
             </button>
             <button
               className="winamp-btn"
-              disabled={!shuffle && repeatMode !== 'all' && queueIndex >= playbackQueue.length - 1}
+              disabled={
+                !currentTrack ||
+                (!shuffle && repeatMode !== 'all' && queueIndex >= playbackQueue.length - 1)
+              }
               onClick={playNext}
               title="Next"
             >
@@ -1209,6 +1196,7 @@ export const PlayerBar: React.FC = () => {
             </button>
             <button
               className={`winamp-btn ${repeatMode !== 'off' ? 'active' : ''}`}
+              disabled={!currentTrack}
               onClick={cycleRepeatMode}
               title="Repeat"
             >
@@ -1216,15 +1204,18 @@ export const PlayerBar: React.FC = () => {
             </button>
             <button
               className="winamp-btn"
-              onClick={() => setExpandedOpen(true)}
-              title="Expand Now Playing"
+              onClick={() => {
+                setWinampMode(false)
+                if (currentTrack) setExpandedOpen(true)
+              }}
+              title="Restore & Expand"
             >
               <Maximize2 size={12} />
             </button>
             <button
               className="winamp-btn"
               onClick={() => setWinampMode(false)}
-              title="Close Winamp Mini Bar"
+              title="Restore Full Window"
             >
               <X size={12} />
             </button>

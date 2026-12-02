@@ -58,6 +58,7 @@ interface AppState {
   playerError: string | null
   shuffle: boolean
   repeatMode: RepeatMode
+  winampMode: boolean
 
   // Toasts
   toasts: ToastMessage[]
@@ -72,6 +73,7 @@ interface AppState {
   setIsPlaying: (playing: boolean) => void
   setIsBuffering: (buffering: boolean) => void
   setPlayerError: (err: string | null) => void
+  setWinampMode: (enabled: boolean) => Promise<void>
   toggleShuffle: () => void
   cycleRepeatMode: () => void
   playNext: () => void
@@ -123,6 +125,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   playerError: null,
   shuffle: false,
   repeatMode: 'off',
+  winampMode: false,
 
   toasts: [],
   pushToast: (text, tone = 'info') => {
@@ -254,6 +257,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   setIsPlaying: (playing) => set({ isPlaying: playing }),
   setIsBuffering: (buffering) => set({ isBuffering: buffering }),
   setPlayerError: (err) => set({ playerError: err }),
+  setWinampMode: async (enabled) => {
+    set({ winampMode: enabled })
+    await window.api.setWinampMode(enabled)
+  },
   toggleShuffle: () =>
     set((s) => {
       const nextShuffle = !s.shuffle

@@ -22,6 +22,7 @@ const api: ElectronApi = {
   pickBinaryFile: (title?: string) => ipcRenderer.invoke('dialog:pickBinaryFile', title),
   showItemInFolder: (filePath: string) => ipcRenderer.invoke('shell:showItemInFolder', filePath),
   openPath: (folderPath: string) => ipcRenderer.invoke('shell:openPath', folderPath),
+  setWinampMode: (enabled: boolean) => ipcRenderer.invoke('window:setWinampMode', enabled),
 
   // Binaries
   getBinaryStatus: () => ipcRenderer.invoke('binaries:status'),
