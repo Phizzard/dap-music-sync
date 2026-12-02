@@ -115,3 +115,50 @@ export async function fetchLyricsForLibraryTracks(
 
   return { fetched, skipped, failed }
 }
+
+export async function getLyricsForTrack(opts: {
+  filePath?: string
+  title: string
+  artist: string
+  album?: string
+  durationSec?: number
+}): Promise<{ syncedLyrics?: string; plainLyrics?: string } | null> {
+  if (opts.filePath) {
+    const lrcPath = getLrcPathForAudio(opts.filePath)
+    if (fs.existsSync(lrcPath)) {
+      try {
+        const text = await fsp.readFile(lrcPath, 'utf-8')
+        const hasTimestamps = /\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]/.test(text)
+        return hasTimestamps ? { syncedLyrics: text } : { plainLyrics: text }
+      } catch {
+        // fallback to LRCLIB
+      }
+    }
+  }
+
+  const params = new URLSearchParams({
+    artist_name: opts.artist,
+    track_name: opts.title
+  })
+  if (opts.album && opts.album !== 'Singles') {
+    params.set('album_name', opts.album)
+  }
+  if (opts.durationSec && opts.durationSec > 0) {
+    params.set('duration', String(Math.round(opts.durationSec)))
+  }
+
+  const data = await fetchJson(`https://lrclib.net/api/get?${params.toString()}`)
+  if (!data) return null
+  const syncedLyrics = data.syncedLyrics?.trim() || undefined
+  const plainLyrics = data.plainLyrics?.trim() || undefined
+  if (!syncedLyrics && !plainLyrics) return null
+
+  if (opts.filePath) {
+    const lrcPath = getLrcPathForAudio(opts.filePath)
+    if (!fs.existsSync(lrcPath)) {
+      await fsp.writeFile(lrcPath, (syncedLyrics || plainLyrics) + '\n', 'utf-8').catch(() => {})
+    }
+  }
+
+  return { syncedLyrics, plainLyrics }
+}

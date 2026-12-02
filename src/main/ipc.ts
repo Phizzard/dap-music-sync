@@ -15,7 +15,7 @@ import type { StoreService } from './services/storeService'
 import type { StreamService } from './services/streamService'
 import type { UpdaterService } from './services/updaterService'
 import type { UrlResolverService } from './services/urlResolver'
-import { fetchLyricsForLibraryTracks } from './services/lyricsService'
+import { fetchLyricsForLibraryTracks, getLyricsForTrack } from './services/lyricsService'
 
 export function registerIpcHandlers(services: {
   store: StoreService
@@ -145,6 +145,19 @@ export function registerIpcHandlers(services: {
     const subset = trackIds && trackIds.length > 0 ? all.filter((t) => trackIds.includes(t.id)) : all
     return fetchLyricsForLibraryTracks(subset)
   })
+  ipcMain.handle(
+    'lyrics:getForTrack',
+    (
+      _e,
+      opts: {
+        filePath?: string
+        title: string
+        artist: string
+        album?: string
+        durationSec?: number
+      }
+    ) => getLyricsForTrack(opts)
+  )
   ipcMain.handle('library:deleteTrack', (_e, trackId: string, deleteFromDisk: boolean) =>
     libraryService.deleteTrack(trackId, deleteFromDisk)
   )

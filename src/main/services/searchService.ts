@@ -1,7 +1,7 @@
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import YTMusic from 'ytmusic-api'
-import type { RemoteCollection, RemoteTrack, SearchResults } from '@shared/types'
+import type { RemoteArtist, RemoteCollection, RemoteTrack, SearchResults } from '@shared/types'
 import type { BinaryManager } from './binaryManager'
 import type { LibraryService } from './libraryService'
 
@@ -63,10 +63,11 @@ export class SearchService {
 
     try {
       const client = await this.ensureYtMusic()
-      const [rawSongs, rawAlbums, rawPlaylists] = await Promise.all([
+      const [rawSongs, rawAlbums, rawPlaylists, rawArtists] = await Promise.all([
         client.searchSongs(trimmed).catch(() => []),
         client.searchAlbums(trimmed).catch(() => []),
-        client.searchPlaylists(trimmed).catch(() => [])
+        client.searchPlaylists(trimmed).catch(() => []),
+        client.searchArtists(trimmed).catch(() => [])
       ])
 
       if (rawSongs.length > 0 || rawAlbums.length > 0 || rawPlaylists.length > 0) {
@@ -114,11 +115,50 @@ export class SearchService {
           }
         })
 
+        const topVideoId = songs[0]?.videoId
+        const topArtistId = rawArtists[0]?.artistId || rawSongs[0]?.artist?.artistId || undefined
+
+        const [upNexts, artistFull] = await Promise.all([
+          topVideoId ? client.getUpNexts(topVideoId).catch(() => []) : Promise.resolve([]),
+          topArtistId ? client.getArtist(topArtistId).catch(() => null) : Promise.resolve(null)
+        ])
+
+        const existingVideoIds = new Set(songs.map((s) => s.videoId))
+        const similarSongs: RemoteTrack[] = (upNexts || [])
+          .filter((u) => u.videoId && !existingVideoIds.has(u.videoId))
+          .slice(0, 10)
+          .map((u) => {
+            const bestThumb = u.thumbnails?.[u.thumbnails.length - 1]?.url
+            const durationSec = typeof u.duration === 'number' ? u.duration : undefined
+            return this.annotateTrackLibraryState({
+              videoId: u.videoId,
+              url: `https://music.youtube.com/watch?v=${u.videoId}`,
+              title: u.title || 'Untitled',
+              artist: u.artists?.name || 'Unknown Artist',
+              durationSec,
+              durationText: formatDuration(durationSec),
+              thumbnailUrl: upgradeThumbnailUrl(bestThumb)
+            })
+          })
+
+        const similarArtists: RemoteArtist[] = (artistFull?.similarArtists || [])
+          .slice(0, 10)
+          .map((a) => {
+            const bestThumb = a.thumbnails?.[a.thumbnails.length - 1]?.url
+            return {
+              artistId: a.artistId,
+              name: a.name,
+              thumbnailUrl: upgradeThumbnailUrl(bestThumb)
+            }
+          })
+
         return {
           query: trimmed,
           songs,
           albums,
           playlists,
+          similarSongs,
+          similarArtists,
           source: 'ytmusic'
         }
       }

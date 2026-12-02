@@ -11,7 +11,8 @@ import {
   Music2,
   Pause,
   Play,
-  Search
+  Search,
+  User
 } from 'lucide-react'
 import type {
   AudioFormat,
@@ -89,9 +90,8 @@ export const DiscoverView: React.FC = () => {
     return map
   }, [downloadJobs])
 
-  const handleSubmit = async (e: React.FormEvent): Promise<void> => {
-    e.preventDefault()
-    const trimmed = query.trim()
+  const runSearch = async (rawQuery: string): Promise<void> => {
+    const trimmed = rawQuery.trim()
     if (!trimmed) return
 
     setError(null)
@@ -122,6 +122,11 @@ export const DiscoverView: React.FC = () => {
     } finally {
       setLoading(false)
     }
+  }
+
+  const handleSubmit = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault()
+    await runSearch(query)
   }
 
   const openCollection = async (col: RemoteCollection): Promise<void> => {
@@ -594,6 +599,53 @@ export const DiscoverView: React.FC = () => {
                       {pl.title}
                     </div>
                     <div className="media-card-sub">{pl.author || 'Playlist'}</div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {filter === 'all' && results.similarSongs && results.similarSongs.length > 0 && (
+            <section className="section-block">
+              <div className="section-header">
+                <h3>Similar Songs</h3>
+                <span className="hint-text">Related tracks based on your top result</span>
+              </div>
+              <div className="track-list">
+                {results.similarSongs.map((s) => renderTrackRow(s, results.similarSongs!))}
+              </div>
+            </section>
+          )}
+
+          {filter === 'all' && results.similarArtists && results.similarArtists.length > 0 && (
+            <section className="section-block">
+              <div className="section-header">
+                <h3>Similar Artists</h3>
+                <span className="hint-text">Click an artist to explore their music</span>
+              </div>
+              <div className="card-grid">
+                {results.similarArtists.map((art) => (
+                  <div
+                    key={art.artistId}
+                    className="media-card"
+                    onClick={() => {
+                      setQuery(art.name)
+                      runSearch(art.name)
+                    }}
+                  >
+                    <div className="media-card-art artist-circle">
+                      {art.thumbnailUrl ? (
+                        <img src={art.thumbnailUrl} alt={art.name} loading="lazy" />
+                      ) : (
+                        <User size={36} className="muted-icon" />
+                      )}
+                    </div>
+                    <div className="media-card-title" title={art.name} style={{ textAlign: 'center' }}>
+                      {art.name}
+                    </div>
+                    <div className="media-card-sub" style={{ textAlign: 'center' }}>
+                      Artist
+                    </div>
                   </div>
                 ))}
               </div>

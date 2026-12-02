@@ -1,20 +1,52 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AudioWaveform,
   Check,
+  Disc3,
   Download,
+  FileText,
+  Image as ImageIcon,
   ListMusic,
   Loader2,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
+  Repeat,
+  Repeat1,
+  Shuffle,
   SkipBack,
   SkipForward,
   Volume2,
   VolumeX,
-  Disc3,
   X
 } from 'lucide-react'
 import { useAppStore } from '../state/useAppStore'
 import { formatDurationSec } from '../utils/format'
+
+type ExpandedViewMode = 'art' | 'visualizer' | 'lyrics'
+
+interface SyncedLyricLine {
+  timeSec: number
+  text: string
+}
+
+function parseSyncedLrc(raw: string): SyncedLyricLine[] {
+  const lines: SyncedLyricLine[] = []
+  for (const line of raw.split(/\r?\n/)) {
+    const matches = [...line.matchAll(/\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g)]
+    if (matches.length === 0) continue
+    const text = line.replace(/\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g, '').trim()
+    for (const m of matches) {
+      const mins = parseInt(m[1], 10)
+      const secs = parseInt(m[2], 10)
+      const msRaw = m[3] || '0'
+      const frac = parseInt(msRaw, 10) / Math.pow(10, msRaw.length)
+      lines.push({ timeSec: mins * 60 + secs + frac, text: text || '♪' })
+    }
+  }
+  return lines.sort((a, b) => a.timeSec - b.timeSec)
+}
 
 export const PlayerBar: React.FC = () => {
   const {
@@ -25,10 +57,14 @@ export const PlayerBar: React.FC = () => {
     isPlaying,
     isBuffering,
     playerError,
+    shuffle,
+    repeatMode,
     tracks,
     setIsPlaying,
     setIsBuffering,
     setPlayerError,
+    toggleShuffle,
+    cycleRepeatMode,
     playNext,
     playPrev,
     jumpToQueueIndex,
@@ -37,11 +73,23 @@ export const PlayerBar: React.FC = () => {
   } = useAppStore()
 
   const audioRef = useRef<HTMLAudioElement | null>(null)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const audioCtxRef = useRef<AudioContext | null>(null)
+  const analyserRef = useRef<AnalyserNode | null>(null)
+  const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null)
+  const activeLyricRef = useRef<HTMLDivElement | null>(null)
+
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(0)
   const [volume, setVolume] = useState(0.85)
   const [muted, setMuted] = useState(false)
   const [queueOpen, setQueueOpen] = useState(false)
+  const [expandedOpen, setExpandedOpen] = useState(false)
+  const [expandedView, setExpandedView] = useState<ExpandedViewMode>('art')
+  const [lyricsData, setLyricsData] = useState<{ syncedLyrics?: string; plainLyrics?: string } | null>(
+    null
+  )
+  const [lyricsLoading, setLyricsLoading] = useState(false)
 
   useEffect(() => {
     const audio = audioRef.current
@@ -196,6 +244,134 @@ export const PlayerBar: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [currentTrack?.id, isPlaying, duration])
 
+  // Fetch lyrics for the current track when expanded lyrics view is active (or track changes while open)
+  useEffect(() => {
+    if (!currentTrack) {
+      setLyricsData(null)
+      return
+    }
+    let cancelled = false
+    setLyricsData(null)
+    setLyricsLoading(true)
+    const libTrack =
+      currentTrack.libraryTrackId
+        ? tracks.find((t) => t.id === currentTrack.libraryTrackId)
+        : currentTrack.videoId
+          ? tracks.find((t) => t.sourceVideoId === currentTrack.videoId && !t.missingOnDisk)
+          : undefined
+
+    window.api
+      .getTrackLyrics({
+        filePath: libTrack?.filePath,
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        album: currentTrack.album,
+        durationSec: currentTrack.durationSec
+      })
+      .then((res) => {
+        if (!cancelled) setLyricsData(res)
+      })
+      .catch(() => {
+        if (!cancelled) setLyricsData(null)
+      })
+      .finally(() => {
+        if (!cancelled) setLyricsLoading(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [currentTrack?.id])
+
+  const syncedLines = useMemo(
+    () => (lyricsData?.syncedLyrics ? parseSyncedLrc(lyricsData.syncedLyrics) : []),
+    [lyricsData?.syncedLyrics]
+  )
+
+  const activeLyricIndex = useMemo(() => {
+    if (syncedLines.length === 0) return -1
+    let idx = -1
+    for (let i = 0; i < syncedLines.length; i++) {
+      if (currentTime + 0.2 >= syncedLines[i].timeSec) {
+        idx = i
+      } else {
+        break
+      }
+    }
+    return idx
+  }, [syncedLines, currentTime])
+
+  useEffect(() => {
+    if (expandedOpen && expandedView === 'lyrics' && activeLyricRef.current) {
+      activeLyricRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+  }, [activeLyricIndex, expandedOpen, expandedView])
+
+  // Real-time Web Audio API Visualizer
+  useEffect(() => {
+    if (!expandedOpen || expandedView !== 'visualizer') return
+    const audio = audioRef.current
+    const canvas = canvasRef.current
+    if (!audio || !canvas) return
+
+    if (!audioCtxRef.current) {
+      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      const ctx = new Ctx()
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 128
+      analyser.smoothingTimeConstant = 0.82
+      const source = ctx.createMediaElementSource(audio)
+      source.connect(analyser)
+      analyser.connect(ctx.destination)
+      audioCtxRef.current = ctx
+      analyserRef.current = analyser
+      sourceNodeRef.current = source
+    }
+
+    if (audioCtxRef.current.state === 'suspended' && isPlaying) {
+      audioCtxRef.current.resume().catch(() => {})
+    }
+
+    const analyser = analyserRef.current!
+    const bufferLength = analyser.frequencyBinCount
+    const dataArray = new Uint8Array(bufferLength)
+    let rafId = 0
+
+    const draw = (): void => {
+      rafId = requestAnimationFrame(draw)
+      const ctx2d = canvas.getContext('2d')
+      if (!ctx2d) return
+
+      const width = canvas.width
+      const height = canvas.height
+      ctx2d.clearRect(0, 0, width, height)
+
+      analyser.getByteFrequencyData(dataArray)
+      const barCount = Math.min(48, bufferLength)
+      const gap = 4
+      const barWidth = (width - gap * (barCount - 1)) / barCount
+
+      for (let i = 0; i < barCount; i++) {
+        const val = dataArray[i] / 255
+        const barH = Math.max(4, val * (height - 16))
+        const x = i * (barWidth + gap)
+        const y = height - barH
+
+        const grad = ctx2d.createLinearGradient(0, y, 0, height)
+        grad.addColorStop(0, '#38bdf8')
+        grad.addColorStop(0.5, '#fb7185')
+        grad.addColorStop(1, '#f43f5e')
+        ctx2d.fillStyle = grad
+        ctx2d.beginPath()
+        ctx2d.roundRect(x, y, barWidth, barH, 4)
+        ctx2d.fill()
+      }
+    }
+
+    draw()
+    return () => cancelAnimationFrame(rafId)
+  }, [expandedOpen, expandedView, isPlaying])
+
   const ownedInLibrary =
     currentTrack?.source === 'local' ||
     Boolean(
@@ -215,6 +391,7 @@ export const PlayerBar: React.FC = () => {
     <footer className="player-bar">
       <audio
         ref={audioRef}
+        crossOrigin="anonymous"
         onTimeUpdate={() => {
           if (audioRef.current) setCurrentTime(audioRef.current.currentTime)
         }}
@@ -234,7 +411,14 @@ export const PlayerBar: React.FC = () => {
             setIsPlaying(false)
           }
         }}
-        onEnded={() => playNext()}
+        onEnded={() => {
+          if (repeatMode === 'one' && audioRef.current) {
+            audioRef.current.currentTime = 0
+            audioRef.current.play().catch(() => {})
+          } else {
+            playNext()
+          }
+        }}
         onError={() => {
           setIsBuffering(false)
           setIsPlaying(false)
@@ -243,7 +427,13 @@ export const PlayerBar: React.FC = () => {
       />
 
       {/* Left: Track Info */}
-      <div className="player-track">
+      <div
+        className={`player-track ${currentTrack ? 'clickable' : ''}`}
+        onClick={() => {
+          if (currentTrack) setExpandedOpen((o) => !o)
+        }}
+        title={currentTrack ? 'Click to expand Now Playing' : undefined}
+      >
         {currentTrack ? (
           <>
             <div className="player-thumb">
@@ -283,6 +473,14 @@ export const PlayerBar: React.FC = () => {
       <div className="player-center">
         <div className="player-controls">
           <button
+            className={`icon-btn ${shuffle ? 'active' : ''}`}
+            disabled={!currentTrack}
+            onClick={toggleShuffle}
+            title={shuffle ? 'Shuffle: On' : 'Shuffle: Off'}
+          >
+            <Shuffle size={15} />
+          </button>
+          <button
             className="icon-btn"
             disabled={!currentTrack || queueIndex <= 0}
             onClick={playPrev}
@@ -306,11 +504,28 @@ export const PlayerBar: React.FC = () => {
           </button>
           <button
             className="icon-btn"
-            disabled={!currentTrack || queueIndex >= playbackQueue.length - 1}
+            disabled={
+              !currentTrack ||
+              (!shuffle && repeatMode !== 'all' && queueIndex >= playbackQueue.length - 1)
+            }
             onClick={playNext}
             title="Next"
           >
             <SkipForward size={18} />
+          </button>
+          <button
+            className={`icon-btn ${repeatMode !== 'off' ? 'active' : ''}`}
+            disabled={!currentTrack}
+            onClick={cycleRepeatMode}
+            title={
+              repeatMode === 'off'
+                ? 'Repeat: Off'
+                : repeatMode === 'all'
+                  ? 'Repeat: All'
+                  : 'Repeat: One'
+            }
+          >
+            {repeatMode === 'one' ? <Repeat1 size={15} /> : <Repeat size={15} />}
           </button>
         </div>
 
@@ -329,7 +544,7 @@ export const PlayerBar: React.FC = () => {
         </div>
       </div>
 
-      {/* Right: Quick Download & Volume */}
+      {/* Right: Quick Download, Expand & Volume */}
       <div className="player-right">
         {currentTrack && currentTrack.source === 'remote' && currentTrack.videoId && (
           ownedInLibrary ? (
@@ -361,12 +576,27 @@ export const PlayerBar: React.FC = () => {
         )}
 
         <button
-          className={`icon-btn ${queueOpen ? 'active' : ''}`}
+          className={`icon-btn ${queueOpen && !expandedOpen ? 'active' : ''}`}
           disabled={playbackQueue.length === 0}
-          onClick={() => setQueueOpen((o) => !o)}
+          onClick={() => {
+            if (expandedOpen) setExpandedOpen(false)
+            setQueueOpen((o) => !o)
+          }}
           title={`Up Next Queue (${playbackQueue.length})`}
         >
           <ListMusic size={17} />
+        </button>
+
+        <button
+          className={`icon-btn ${expandedOpen ? 'active' : ''}`}
+          disabled={!currentTrack}
+          onClick={() => {
+            setQueueOpen(false)
+            setExpandedOpen((o) => !o)
+          }}
+          title={expandedOpen ? 'Minimize Now Playing' : 'Expand Now Playing'}
+        >
+          {expandedOpen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
         </button>
 
         <div className="volume-box">
@@ -391,7 +621,7 @@ export const PlayerBar: React.FC = () => {
         </div>
       </div>
 
-      {queueOpen && playbackQueue.length > 0 && (
+      {queueOpen && !expandedOpen && playbackQueue.length > 0 && (
         <div className="queue-drawer">
           <div className="queue-drawer-header">
             <span>Up Next ({playbackQueue.length})</span>
@@ -427,6 +657,162 @@ export const PlayerBar: React.FC = () => {
                 </div>
               )
             })}
+          </div>
+        </div>
+      )}
+
+      {expandedOpen && currentTrack && (
+        <div className="now-playing-overlay">
+          <div className="now-playing-topbar">
+            <div className="filter-pills">
+              <button
+                className={`pill ${expandedView === 'art' ? 'active' : ''}`}
+                onClick={() => setExpandedView('art')}
+              >
+                <ImageIcon size={14} /> Song Art
+              </button>
+              <button
+                className={`pill ${expandedView === 'visualizer' ? 'active' : ''}`}
+                onClick={() => setExpandedView('visualizer')}
+              >
+                <AudioWaveform size={14} /> Visualizer
+              </button>
+              <button
+                className={`pill ${expandedView === 'lyrics' ? 'active' : ''}`}
+                onClick={() => setExpandedView('lyrics')}
+              >
+                <FileText size={14} /> Lyrics
+              </button>
+            </div>
+
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={() => setExpandedOpen(false)}
+              title="Minimize Now Playing"
+            >
+              <Minimize2 size={15} /> Minimize
+            </button>
+          </div>
+
+          <div className="now-playing-body">
+            <div className="now-playing-stage">
+              {expandedView === 'art' && (
+                <div className="now-playing-art-view">
+                  <div className="now-playing-artwork">
+                    {currentTrack.thumbnailUrl ? (
+                      <img src={currentTrack.thumbnailUrl} alt={currentTrack.title} />
+                    ) : (
+                      <Disc3 size={72} className="muted-icon" />
+                    )}
+                  </div>
+                  <div className="now-playing-caption">
+                    <h2>{currentTrack.title}</h2>
+                    <p>
+                      {currentTrack.artist}
+                      {currentTrack.album ? ` · ${currentTrack.album}` : ''}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {expandedView === 'visualizer' && (
+                <div className="now-playing-visualizer-view">
+                  <canvas
+                    ref={canvasRef}
+                    width={640}
+                    height={260}
+                    className="visualizer-canvas"
+                  />
+                  <div className="now-playing-caption">
+                    <h2>{currentTrack.title}</h2>
+                    <p>
+                      {currentTrack.artist}
+                      {currentTrack.album ? ` · ${currentTrack.album}` : ''}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {expandedView === 'lyrics' && (
+                <div className="now-playing-lyrics-view">
+                  {lyricsLoading ? (
+                    <div className="lyrics-empty">
+                      <Loader2 size={22} className="spin" />
+                      <span>Searching for lyrics...</span>
+                    </div>
+                  ) : syncedLines.length > 0 ? (
+                    <div className="lyrics-scroll">
+                      {syncedLines.map((line, i) => {
+                        const isActive = i === activeLyricIndex
+                        return (
+                          <div
+                            key={`${line.timeSec}-${i}`}
+                            ref={isActive ? activeLyricRef : undefined}
+                            className={`lyric-line synced ${isActive ? 'active' : ''}`}
+                            onClick={() => {
+                              if (audioRef.current) {
+                                audioRef.current.currentTime = line.timeSec
+                                setCurrentTime(line.timeSec)
+                              }
+                            }}
+                          >
+                            {line.text}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ) : lyricsData?.plainLyrics ? (
+                    <div className="lyrics-scroll">
+                      {lyricsData.plainLyrics.split(/\r?\n/).map((line, i) => (
+                        <div key={i} className="lyric-line">
+                          {line || '\u00A0'}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="lyrics-empty">
+                      <FileText size={28} className="muted-icon" />
+                      <span>No lyrics found for "{currentTrack.title}".</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <aside className="now-playing-queue">
+              <div className="now-playing-queue-header">
+                <span>Up Next ({playbackQueue.length})</span>
+              </div>
+              <div className="now-playing-queue-list">
+                {playbackQueue.map((item, idx) => {
+                  const isCurrent = idx === queueIndex
+                  return (
+                    <div
+                      key={`${item.id}-${idx}`}
+                      className={`queue-drawer-item ${isCurrent ? 'active' : ''}`}
+                      onClick={() => jumpToQueueIndex(idx)}
+                    >
+                      <div className="queue-drawer-info">
+                        <div className="queue-drawer-title">{item.title}</div>
+                        <div className="queue-drawer-sub">{item.artist}</div>
+                      </div>
+                      {!isCurrent && (
+                        <button
+                          className="icon-btn"
+                          title="Remove from queue"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            removeFromQueue(idx)
+                          }}
+                        >
+                          <X size={13} />
+                        </button>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </aside>
           </div>
         </div>
       )}

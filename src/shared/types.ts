@@ -37,11 +37,19 @@ export interface RemoteCollection {
   tracks?: RemoteTrack[]
 }
 
+export interface RemoteArtist {
+  artistId: string
+  name: string
+  thumbnailUrl?: string
+}
+
 export interface SearchResults {
   query: string
   songs: RemoteTrack[]
   albums: RemoteCollection[]
   playlists: RemoteCollection[]
+  similarSongs?: RemoteTrack[]
+  similarArtists?: RemoteArtist[]
   source: 'ytmusic' | 'ytdlp'
 }
 
@@ -318,6 +326,13 @@ export interface ElectronApi {
   reorganizeLibrary: () => Promise<{ moved: number }>
   scanLibraryFolder: (externalFolderPath?: string) => Promise<{ added: number; updated: number; missing: number }>
   fetchLibraryLyrics: (trackIds?: string[]) => Promise<{ fetched: number; skipped: number; failed: number }>
+  getTrackLyrics: (opts: {
+    filePath?: string
+    title: string
+    artist: string
+    album?: string
+    durationSec?: number
+  }) => Promise<{ syncedLyrics?: string; plainLyrics?: string } | null>
   deleteLibraryTrack: (trackId: string, deleteFromDisk: boolean) => Promise<void>
   updateLibraryTrackMeta: (
     trackId: string,

@@ -18,6 +18,8 @@ import type {
 
 export type NavTab = 'discover' | 'library' | 'dap' | 'downloads' | 'settings'
 
+export type RepeatMode = 'off' | 'all' | 'one'
+
 export interface ToastMessage {
   id: string
   text: string
@@ -53,6 +55,8 @@ interface AppState {
   isPlaying: boolean
   isBuffering: boolean
   playerError: string | null
+  shuffle: boolean
+  repeatMode: RepeatMode
 
   // Toasts
   toasts: ToastMessage[]
@@ -67,6 +71,8 @@ interface AppState {
   setIsPlaying: (playing: boolean) => void
   setIsBuffering: (buffering: boolean) => void
   setPlayerError: (err: string | null) => void
+  toggleShuffle: () => void
+  cycleRepeatMode: () => void
   playNext: () => void
   playPrev: () => void
   jumpToQueueIndex: (index: number) => void
@@ -113,6 +119,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   isPlaying: false,
   isBuffering: false,
   playerError: null,
+  shuffle: false,
+  repeatMode: 'off',
 
   toasts: [],
   pushToast: (text, tone = 'info') => {
@@ -225,22 +233,39 @@ export const useAppStore = create<AppState>((set, get) => ({
   setIsPlaying: (playing) => set({ isPlaying: playing }),
   setIsBuffering: (buffering) => set({ isBuffering: buffering }),
   setPlayerError: (err) => set({ playerError: err }),
+  toggleShuffle: () => set((s) => ({ shuffle: !s.shuffle })),
+  cycleRepeatMode: () =>
+    set((s) => ({
+      repeatMode: s.repeatMode === 'off' ? 'all' : s.repeatMode === 'all' ? 'one' : 'off'
+    })),
 
   playNext: () => {
-    const { playbackQueue, queueIndex } = get()
+    const { playbackQueue, queueIndex, shuffle, repeatMode } = get()
     if (playbackQueue.length === 0) return
-    const nextIdx = queueIndex + 1
-    if (nextIdx < playbackQueue.length) {
-      set({
-        currentTrack: playbackQueue[nextIdx],
-        queueIndex: nextIdx,
-        isPlaying: true,
-        isBuffering: true,
-        playerError: null
-      })
-    } else {
-      set({ isPlaying: false })
+
+    let nextIdx = queueIndex + 1
+    if (shuffle && playbackQueue.length > 1) {
+      let rand = Math.floor(Math.random() * playbackQueue.length)
+      if (rand === queueIndex) {
+        rand = (rand + 1) % playbackQueue.length
+      }
+      nextIdx = rand
+    } else if (nextIdx >= playbackQueue.length) {
+      if (repeatMode === 'all') {
+        nextIdx = 0
+      } else {
+        set({ isPlaying: false })
+        return
+      }
     }
+
+    set({
+      currentTrack: playbackQueue[nextIdx],
+      queueIndex: nextIdx,
+      isPlaying: true,
+      isBuffering: true,
+      playerError: null
+    })
   },
 
   playPrev: () => {

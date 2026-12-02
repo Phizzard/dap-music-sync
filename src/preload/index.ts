@@ -73,6 +73,13 @@ const api: ElectronApi = {
     ipcRenderer.invoke('library:scan', externalFolderPath),
   fetchLibraryLyrics: (trackIds?: string[]) =>
     ipcRenderer.invoke('library:fetchLyrics', trackIds),
+  getTrackLyrics: (opts: {
+    filePath?: string
+    title: string
+    artist: string
+    album?: string
+    durationSec?: number
+  }) => ipcRenderer.invoke('lyrics:getForTrack', opts),
   deleteLibraryTrack: (trackId: string, deleteFromDisk: boolean) =>
     ipcRenderer.invoke('library:deleteTrack', trackId, deleteFromDisk),
   updateLibraryTrackMeta: (
