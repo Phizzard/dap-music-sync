@@ -11,6 +11,7 @@ import {
   Maximize2,
   Minimize2,
   Pause,
+  PictureInPicture2,
   Play,
   Repeat,
   Repeat1,
@@ -25,7 +26,7 @@ import { useAppStore } from '../state/useAppStore'
 import { formatDurationSec } from '../utils/format'
 
 type ExpandedViewMode = 'art' | 'visualizer' | 'lyrics'
-type VisualizerMode = 'bars' | 'scope' | 'alchemy' | 'battery'
+type VisualizerMode = 'bars' | 'scope' | 'alchemy' | 'battery' | 'rhythm'
 
 interface SyncedLyricLine {
   timeSec: number
@@ -88,6 +89,11 @@ export const PlayerBar: React.FC = () => {
   const [expandedOpen, setExpandedOpen] = useState(false)
   const [expandedView, setExpandedView] = useState<ExpandedViewMode>('art')
   const [visualizerMode, setVisualizerMode] = useState<VisualizerMode>('bars')
+  const [winampMode, setWinampMode] = useState(false)
+  const [winampPos, setWinampPos] = useState({ x: 260, y: 18 })
+  const winampDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
+    null
+  )
   const [lyricsData, setLyricsData] = useState<{ syncedLyrics?: string; plainLyrics?: string } | null>(
     null
   )
@@ -342,6 +348,75 @@ export const PlayerBar: React.FC = () => {
     let angle = 0
     let rafId = 0
 
+    // Rhythm game state
+    const LANE_KEYS = ['KeyD', 'KeyF', 'KeyJ', 'KeyK'] as const
+    const LANE_LABELS = ['D', 'F', 'J', 'K']
+    const LANE_COLORS = ['#38bdf8', '#fb7185', '#22c55e', '#f59e0b']
+    const notes: Array<{ lane: number; y: number; hit?: boolean }> = []
+    const laneFlash = [0, 0, 0, 0]
+    const lastSpawnAt = [0, 0, 0, 0]
+    const bandAvg = [40, 40, 40, 40]
+    let score = 0
+    let combo = 0
+    let judgment = ''
+    let judgmentColor = '#fff'
+    let judgmentTimer = 0
+    const HIT_Y = canvas.height - 46
+
+    const triggerLane = (lane: number): void => {
+      laneFlash[lane] = 1
+      let bestIdx = -1
+      let bestDist = Infinity
+      for (let i = 0; i < notes.length; i++) {
+        if (notes[i].lane !== lane || notes[i].hit) continue
+        const dist = Math.abs(notes[i].y - HIT_Y)
+        if (dist < bestDist) {
+          bestDist = dist
+          bestIdx = i
+        }
+      }
+      if (bestIdx >= 0 && bestDist <= 46) {
+        notes[bestIdx].hit = true
+        combo += 1
+        const mult = Math.min(4, 1 + Math.floor(combo / 10))
+        if (bestDist <= 22) {
+          score += 100 * mult
+          judgment = 'PERFECT!'
+          judgmentColor = '#38bdf8'
+        } else {
+          score += 50 * mult
+          judgment = 'GOOD'
+          judgmentColor = '#22c55e'
+        }
+        judgmentTimer = 35
+      } else {
+        combo = 0
+        judgment = 'MISS'
+        judgmentColor = '#ef4444'
+        judgmentTimer = 25
+      }
+    }
+
+    const onRhythmKey = (e: KeyboardEvent): void => {
+      if (visualizerMode !== 'rhythm') return
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+      ) {
+        return
+      }
+      const laneIdx = LANE_KEYS.indexOf(e.code as (typeof LANE_KEYS)[number])
+      if (laneIdx >= 0 && !e.repeat) {
+        e.preventDefault()
+        triggerLane(laneIdx)
+      }
+    }
+
+    if (visualizerMode === 'rhythm') {
+      window.addEventListener('keydown', onRhythmKey)
+    }
+
     const draw = (): void => {
       rafId = requestAnimationFrame(draw)
       const ctx2d = canvas.getContext('2d')
@@ -349,6 +424,115 @@ export const PlayerBar: React.FC = () => {
 
       const width = canvas.width
       const height = canvas.height
+
+      if (visualizerMode === 'rhythm') {
+        ctx2d.fillStyle = '#090b10'
+        ctx2d.fillRect(0, 0, width, height)
+        analyser.getByteFrequencyData(freqData)
+
+        // 4 frequency bands: bass, low-mid, high-mid, treble
+        const bandRanges = [
+          [1, 4],
+          [5, 11],
+          [12, 22],
+          [23, Math.min(40, freqLen - 1)]
+        ]
+        const now = performance.now()
+        if (isPlaying) {
+          for (let l = 0; l < 4; l++) {
+            const [s, e] = bandRanges[l]
+            let sum = 0
+            for (let b = s; b <= e; b++) sum += freqData[b] || 0
+            const energy = sum / Math.max(1, e - s + 1)
+            bandAvg[l] = bandAvg[l] * 0.92 + energy * 0.08
+            if (energy > Math.max(55, bandAvg[l] * 1.28) && now - lastSpawnAt[l] > 280) {
+              notes.push({ lane: l, y: -12 })
+              lastSpawnAt[l] = now
+            }
+          }
+        }
+
+        const laneW = 90
+        const startX = (width - laneW * 4) / 2
+
+        // Draw lanes
+        for (let l = 0; l < 4; l++) {
+          const lx = startX + l * laneW
+          ctx2d.fillStyle = l % 2 === 0 ? 'rgba(255,255,255,0.03)' : 'rgba(255,255,255,0.015)'
+          ctx2d.fillRect(lx, 0, laneW, height)
+          ctx2d.strokeStyle = 'rgba(255,255,255,0.08)'
+          ctx2d.strokeRect(lx, 0, laneW, height)
+
+          // Hit target circle
+          if (laneFlash[l] > 0) laneFlash[l] = Math.max(0, laneFlash[l] - 0.1)
+          ctx2d.beginPath()
+          ctx2d.arc(lx + laneW / 2, HIT_Y, 18, 0, Math.PI * 2)
+          ctx2d.fillStyle =
+            laneFlash[l] > 0 ? LANE_COLORS[l] : 'rgba(255,255,255,0.08)'
+          ctx2d.fill()
+          ctx2d.lineWidth = 2.5
+          ctx2d.strokeStyle = LANE_COLORS[l]
+          ctx2d.stroke()
+
+          // Key label
+          ctx2d.fillStyle = laneFlash[l] > 0 ? '#090b10' : '#f3f5f9'
+          ctx2d.font = 'bold 13px sans-serif'
+          ctx2d.textAlign = 'center'
+          ctx2d.textBaseline = 'middle'
+          ctx2d.fillText(LANE_LABELS[l], lx + laneW / 2, HIT_Y)
+        }
+
+        // Update & draw falling notes
+        for (let i = notes.length - 1; i >= 0; i--) {
+          const n = notes[i]
+          n.y += isPlaying ? 3.4 : 0
+          if (n.hit) {
+            notes.splice(i, 1)
+            continue
+          }
+          if (n.y > height + 16) {
+            notes.splice(i, 1)
+            combo = 0
+            judgment = 'MISS'
+            judgmentColor = '#ef4444'
+            judgmentTimer = 20
+            continue
+          }
+          const nx = startX + n.lane * laneW + laneW / 2
+          ctx2d.beginPath()
+          ctx2d.arc(nx, n.y, 14, 0, Math.PI * 2)
+          ctx2d.fillStyle = LANE_COLORS[n.lane]
+          ctx2d.fill()
+          ctx2d.strokeStyle = '#fff'
+          ctx2d.lineWidth = 2
+          ctx2d.stroke()
+        }
+
+        // HUD: Score, Combo, Multiplier, Judgment
+        const mult = Math.min(4, 1 + Math.floor(combo / 10))
+        ctx2d.textAlign = 'left'
+        ctx2d.textBaseline = 'top'
+        ctx2d.fillStyle = '#f3f5f9'
+        ctx2d.font = 'bold 16px monospace'
+        ctx2d.fillText(`SCORE ${score}`, 16, 14)
+        ctx2d.fillStyle = '#94a0b8'
+        ctx2d.font = '13px monospace'
+        ctx2d.fillText(`COMBO ${combo} (${mult}x)`, 16, 36)
+
+        ctx2d.textAlign = 'right'
+        ctx2d.fillStyle = '#647087'
+        ctx2d.font = '12px sans-serif'
+        ctx2d.fillText('Tap D · F · J · K on the beat', width - 16, 16)
+
+        if (judgmentTimer > 0) {
+          judgmentTimer--
+          ctx2d.textAlign = 'center'
+          ctx2d.fillStyle = judgmentColor
+          ctx2d.font = 'bold 20px sans-serif'
+          ctx2d.fillText(judgment, width / 2, 24)
+        }
+        return
+      }
 
       if (visualizerMode === 'scope') {
         // Classic WMP Scope with phosphor persistence trail
@@ -474,7 +658,10 @@ export const PlayerBar: React.FC = () => {
     }
 
     draw()
-    return () => cancelAnimationFrame(rafId)
+    return () => {
+      cancelAnimationFrame(rafId)
+      window.removeEventListener('keydown', onRhythmKey)
+    }
   }, [expandedOpen, expandedView, visualizerMode, isPlaying])
 
   const ownedInLibrary =
@@ -693,6 +880,15 @@ export const PlayerBar: React.FC = () => {
         </button>
 
         <button
+          className={`icon-btn ${winampMode ? 'active' : ''}`}
+          disabled={!currentTrack}
+          onClick={() => setWinampMode((w) => !w)}
+          title={winampMode ? 'Close Winamp Mini Bar' : 'Open Winamp Mini Overlay'}
+        >
+          <PictureInPicture2 size={17} />
+        </button>
+
+        <button
           className={`icon-btn ${expandedOpen ? 'active' : ''}`}
           disabled={!currentTrack}
           onClick={() => {
@@ -828,7 +1024,8 @@ export const PlayerBar: React.FC = () => {
                         { id: 'bars', label: 'Bars & Peaks' },
                         { id: 'scope', label: 'Scope' },
                         { id: 'alchemy', label: 'Alchemy' },
-                        { id: 'battery', label: 'Battery' }
+                        { id: 'battery', label: 'Battery' },
+                        { id: 'rhythm', label: 'Rhythm Game' }
                       ] as Array<{ id: VisualizerMode; label: string }>
                     ).map((m) => (
                       <button
@@ -936,6 +1133,101 @@ export const PlayerBar: React.FC = () => {
                 })}
               </div>
             </aside>
+          </div>
+        </div>
+      )}
+
+      {winampMode && currentTrack && (
+        <div
+          className="winamp-overlay"
+          style={{ left: winampPos.x, top: winampPos.y }}
+          onMouseDown={(e) => {
+            if ((e.target as HTMLElement).closest('button')) return
+            winampDragRef.current = {
+              startX: e.clientX,
+              startY: e.clientY,
+              origX: winampPos.x,
+              origY: winampPos.y
+            }
+            const onMove = (ev: MouseEvent): void => {
+              if (!winampDragRef.current) return
+              setWinampPos({
+                x: Math.max(8, winampDragRef.current.origX + (ev.clientX - winampDragRef.current.startX)),
+                y: Math.max(8, winampDragRef.current.origY + (ev.clientY - winampDragRef.current.startY))
+              })
+            }
+            const onUp = (): void => {
+              winampDragRef.current = null
+              window.removeEventListener('mousemove', onMove)
+              window.removeEventListener('mouseup', onUp)
+            }
+            window.addEventListener('mousemove', onMove)
+            window.addEventListener('mouseup', onUp)
+          }}
+        >
+          <div className="winamp-lcd">
+            <span className={`winamp-led ${isPlaying ? 'on' : ''}`} />
+            <span className="winamp-time">
+              {formatDurationSec(currentTime)}/{formatDurationSec(duration)}
+            </span>
+          </div>
+          <div className="winamp-track" title={`${currentTrack.title} — ${currentTrack.artist}`}>
+            <span>
+              {currentTrack.title} — {currentTrack.artist}
+            </span>
+          </div>
+          <div className="winamp-controls">
+            <button
+              className={`winamp-btn ${shuffle ? 'active' : ''}`}
+              onClick={toggleShuffle}
+              title="Shuffle"
+            >
+              <Shuffle size={12} />
+            </button>
+            <button
+              className="winamp-btn"
+              disabled={queueIndex <= 0}
+              onClick={playPrev}
+              title="Previous"
+            >
+              <SkipBack size={12} />
+            </button>
+            <button
+              className="winamp-btn"
+              onClick={() => setIsPlaying(!isPlaying)}
+              title={isPlaying ? 'Pause' : 'Play'}
+            >
+              {isPlaying ? <Pause size={12} /> : <Play size={12} />}
+            </button>
+            <button
+              className="winamp-btn"
+              disabled={!shuffle && repeatMode !== 'all' && queueIndex >= playbackQueue.length - 1}
+              onClick={playNext}
+              title="Next"
+            >
+              <SkipForward size={12} />
+            </button>
+            <button
+              className={`winamp-btn ${repeatMode !== 'off' ? 'active' : ''}`}
+              onClick={cycleRepeatMode}
+              title="Repeat"
+            >
+              {repeatMode === 'one' ? <Repeat1 size={12} /> : <Repeat size={12} />}
+            </button>
+            <button
+              className="winamp-btn"
+              onClick={() => setExpandedOpen(true)}
+              title="Expand Now Playing"
+            >
+              <Maximize2 size={12} />
+            </button>
+            <button
+              className="winamp-btn"
+              onClick={() => setWinampMode(false)}
+              title="Close Winamp Mini Bar"
+            >
+              <X size={12} />
+            </button>
           </div>
         </div>
       )}
