@@ -11,7 +11,13 @@ import {
   Trash2,
   Usb
 } from 'lucide-react'
-import type { DapProfile, FolderStructure, SyncPlan } from '@shared/types'
+import type {
+  DapProfile,
+  DapTranscodeFormat,
+  FolderStructure,
+  MountedVolume,
+  SyncPlan
+} from '@shared/types'
 import { useAppStore } from '../state/useAppStore'
 import { formatBytes } from '../utils/format'
 
@@ -33,6 +39,20 @@ export const DapSyncView: React.FC = () => {
   const [selectorTab, setSelectorTab] = useState<SelectorTab>('albums')
   const [selectorSearch, setSelectorSearch] = useState('')
   const [showCopyDetails, setShowCopyDetails] = useState(false)
+  const [volumes, setVolumes] = useState<MountedVolume[]>([])
+
+  const refreshVolumes = async (): Promise<void> => {
+    try {
+      const list = await window.api.listMountedVolumes()
+      setVolumes(list)
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    refreshVolumes()
+  }, [])
 
   useEffect(() => {
     if (dapProfiles.length > 0 && (!activeProfileId || !dapProfiles.some((p) => p.id === activeProfileId))) {
@@ -123,6 +143,8 @@ export const DapSyncView: React.FC = () => {
     activeProfile?.targetPath,
     activeProfile?.syncMode,
     activeProfile?.folderTemplate,
+    activeProfile?.transcodeFormat,
+    activeProfile?.transcodeBitrate,
     activeProfile?.exportM3u8,
     activeProfile?.mirrorDeletions,
     activeProfile?.selectedTrackIds.length,
@@ -280,6 +302,32 @@ export const DapSyncView: React.FC = () => {
                       </button>
                     )}
                   </div>
+                  {volumes.length > 0 && (
+                    <div className="header-actions" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+                      <span className="subtext" style={{ fontSize: 12 }}>
+                        Detected drives:
+                      </span>
+                      {volumes.map((v) => (
+                        <button
+                          key={v.path}
+                          type="button"
+                          className={`pill ${activeProfile.targetPath === v.path ? 'active' : ''}`}
+                          onClick={() => updateActiveProfile({ targetPath: v.path })}
+                          title={v.path}
+                        >
+                          {v.name}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={refreshVolumes}
+                        title="Refresh connected drives"
+                      >
+                        Refresh
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Drive Space Meter */}
@@ -373,6 +421,44 @@ export const DapSyncView: React.FC = () => {
                       <option value="flat">Flat (Artist - Song)</option>
                     </select>
                   </div>
+
+                  <div>
+                    <label className="block-label">DAP Audio Format</label>
+                    <select
+                      className="full-select"
+                      value={activeProfile.transcodeFormat || 'original'}
+                      onChange={(e) =>
+                        updateActiveProfile({
+                          transcodeFormat: e.target.value as DapTranscodeFormat
+                        })
+                      }
+                    >
+                      <option value="original">Original (No Transcode)</option>
+                      <option value="mp3">Transcode to MP3</option>
+                      <option value="aac">Transcode to AAC (M4A)</option>
+                      <option value="opus">Transcode to Opus</option>
+                    </select>
+                  </div>
+
+                  {activeProfile.transcodeFormat &&
+                    activeProfile.transcodeFormat !== 'original' && (
+                      <div>
+                        <label className="block-label">Transcode Bitrate</label>
+                        <select
+                          className="full-select"
+                          value={activeProfile.transcodeBitrate || '256k'}
+                          onChange={(e) =>
+                            updateActiveProfile({
+                              transcodeBitrate: e.target.value as '320k' | '256k' | '192k'
+                            })
+                          }
+                        >
+                          <option value="320k">320 kbps (High)</option>
+                          <option value="256k">256 kbps (Balanced)</option>
+                          <option value="192k">192 kbps (Compact)</option>
+                        </select>
+                      </div>
+                    )}
                 </div>
 
                 <div className="dap-checkboxes">
@@ -432,14 +518,88 @@ export const DapSyncView: React.FC = () => {
                       </button>
                     </div>
 
-                    <div className="mini-search">
-                      <Search size={14} className="muted-icon" />
-                      <input
-                        type="text"
-                        placeholder="Filter selection..."
-                        value={selectorSearch}
-                        onChange={(e) => setSelectorSearch(e.target.value)}
-                      />
+                    <div className="header-actions">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => {
+                          if (selectorTab === 'albums') {
+                            const visible = albums
+                              .filter(
+                                (a) =>
+                                  !q ||
+                                  a.album.toLowerCase().includes(q) ||
+                                  a.artist.toLowerCase().includes(q)
+                              )
+                              .map((a) => a.key)
+                            updateActiveProfile({
+                              selectedAlbums: [...new Set([...activeProfile.selectedAlbums, ...visible])]
+                            })
+                          } else if (selectorTab === 'artists') {
+                            const visible = artists
+                              .filter((a) => !q || a.artist.toLowerCase().includes(q))
+                              .map((a) => a.artist)
+                            updateActiveProfile({
+                              selectedArtists: [
+                                ...new Set([...(activeProfile.selectedArtists || []), ...visible])
+                              ]
+                            })
+                          } else if (selectorTab === 'playlists') {
+                            const visible = playlists
+                              .filter((p) => !q || p.name.toLowerCase().includes(q))
+                              .map((p) => p.id)
+                            updateActiveProfile({
+                              selectedPlaylistIds: [
+                                ...new Set([...activeProfile.selectedPlaylistIds, ...visible])
+                              ]
+                            })
+                          } else {
+                            const visible = tracks
+                              .filter(
+                                (t) =>
+                                  !t.missingOnDisk &&
+                                  (!q ||
+                                    t.title.toLowerCase().includes(q) ||
+                                    t.artist.toLowerCase().includes(q) ||
+                                    t.album.toLowerCase().includes(q))
+                              )
+                              .map((t) => t.id)
+                            updateActiveProfile({
+                              selectedTrackIds: [
+                                ...new Set([...activeProfile.selectedTrackIds, ...visible])
+                              ]
+                            })
+                          }
+                        }}
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => {
+                          if (selectorTab === 'albums') {
+                            updateActiveProfile({ selectedAlbums: [] })
+                          } else if (selectorTab === 'artists') {
+                            updateActiveProfile({ selectedArtists: [] })
+                          } else if (selectorTab === 'playlists') {
+                            updateActiveProfile({ selectedPlaylistIds: [] })
+                          } else {
+                            updateActiveProfile({ selectedTrackIds: [] })
+                          }
+                        }}
+                      >
+                        Clear
+                      </button>
+                      <div className="mini-search">
+                        <Search size={14} className="muted-icon" />
+                        <input
+                          type="text"
+                          placeholder="Filter selection..."
+                          value={selectorSearch}
+                          onChange={(e) => setSelectorSearch(e.target.value)}
+                        />
+                      </div>
                     </div>
                   </div>
 

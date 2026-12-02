@@ -4,11 +4,15 @@ import crypto from 'crypto'
 import fs from 'fs'
 import fsp from 'fs/promises'
 import path from 'path'
+import { promisify } from 'util'
 import type { DownloadJob, DownloadRequest } from '@shared/types'
 import type { BinaryManager } from './binaryManager'
 import type { LibraryService } from './libraryService'
+import { fetchAndSaveLyricsForTrack } from './lyricsService'
 import type { SearchService } from './searchService'
 import type { StoreService } from './storeService'
+
+const execFileAsync = promisify(execFile)
 
 export class DownloadQueueService {
   private jobs: DownloadJob[]
@@ -132,6 +136,25 @@ export class DownloadQueueService {
     this.pumpQueue()
   }
 
+  public retryAllFailed(): DownloadJob[] {
+    let changed = false
+    for (const job of this.jobs) {
+      if (job.stage === 'failed') {
+        job.stage = 'queued'
+        job.progress = 0
+        job.error = undefined
+        job.speed = undefined
+        job.eta = undefined
+        changed = true
+      }
+    }
+    if (changed) {
+      this.emitUpdated(true)
+      this.pumpQueue()
+    }
+    return this.getQueue()
+  }
+
   public clearFinished(): DownloadJob[] {
     this.jobs = this.jobs.filter(
       (j) => j.stage === 'queued' || j.stage === 'downloading' || j.stage === 'processing'
@@ -174,7 +197,7 @@ export class DownloadQueueService {
 
     try {
       await fsp.mkdir(stagingDir, { recursive: true })
-      const { ytdlpPath, ffmpegDir, jsRuntimeArgs, cookieArgs } = await this.binaryManager.getPaths()
+      const { ytdlpPath, ffmpegPath, ffmpegDir, jsRuntimeArgs, cookieArgs } = await this.binaryManager.getPaths()
       const settings = this.store.getSettings()
 
       const audioQualityArg =
@@ -325,6 +348,10 @@ export class DownloadQueueService {
       }
 
       const stagedAudioPath = path.join(stagingDir, audioFile)
+      if (settings.replayGain) {
+        await this.applyReplayGain(stagedAudioPath, ffmpegPath).catch(() => {})
+      }
+
       const importedTrack = await this.libraryService.importDownloadedTrack({
         tempFilePath: stagedAudioPath,
         sourceVideoId: job.videoId,
@@ -337,6 +364,16 @@ export class DownloadQueueService {
         thumbnailUrl: job.thumbnailUrl,
         targetPlaylistName: job.targetPlaylistName
       })
+
+      if (settings.fetchLyrics !== false) {
+        await fetchAndSaveLyricsForTrack({
+          audioFilePath: importedTrack.filePath,
+          title: importedTrack.title,
+          artist: importedTrack.artist,
+          album: importedTrack.album,
+          durationSec: importedTrack.durationSec
+        }).catch(() => {})
+      }
 
       job.stage = 'completed'
       job.progress = 100
@@ -363,5 +400,27 @@ export class DownloadQueueService {
       }
       this.pumpQueue()
     }
+  }
+
+  private async applyReplayGain(filePath: string, ffmpegPath: string): Promise<void> {
+    const { stderr } = await execFileAsync(
+      ffmpegPath,
+      ['-hide_banner', '-i', filePath, '-af', 'replaygain', '-f', 'null', '-'],
+      { timeout: 30000, maxBuffer: 5 * 1024 * 1024, windowsHide: true }
+    )
+    const gainMatch = stderr.match(/track_gain\s*=\s*([+-]?\d+(?:\.\d+)?\s*dB)/i)
+    const peakMatch = stderr.match(/track_peak\s*=\s*(\d+(?:\.\d+)?)/i)
+    if (!gainMatch) return
+
+    const ext = path.extname(filePath)
+    const tempOut = path.join(path.dirname(filePath), `rg-${Date.now()}${ext}`)
+    const args = ['-y', '-i', filePath, '-map', '0', '-c', 'copy', '-metadata', `replaygain_track_gain=${gainMatch[1]}`]
+    if (peakMatch) {
+      args.push('-metadata', `replaygain_track_peak=${peakMatch[1]}`)
+    }
+    args.push(tempOut)
+
+    await execFileAsync(ffmpegPath, args, { timeout: 30000, windowsHide: true })
+    await fsp.rename(tempOut, filePath)
   }
 }

@@ -3,6 +3,12 @@ export type AudioQuality = 'best' | '320k' | '256k' | '192k'
 export type FolderStructure = 'artist-album' | 'artist' | 'flat'
 export type SearchFilter = 'all' | 'songs' | 'albums' | 'playlists'
 export type CookiesBrowser = 'none' | 'chrome' | 'safari' | 'firefox' | 'edge' | 'brave' | 'opera' | 'vivaldi'
+export type DapTranscodeFormat = 'original' | 'mp3' | 'opus' | 'aac'
+
+export interface MountedVolume {
+  name: string
+  path: string
+}
 
 export interface RemoteTrack {
   videoId: string
@@ -135,6 +141,8 @@ export interface DapProfile {
   selectedArtists?: string[]
   selectedPlaylistIds: string[]
   folderTemplate: FolderStructure
+  transcodeFormat?: DapTranscodeFormat
+  transcodeBitrate?: '320k' | '256k' | '192k'
   exportM3u8: boolean
   mirrorDeletions: boolean
   lastSyncedAt?: string
@@ -244,6 +252,8 @@ export interface AppSettings {
   maxConcurrentDownloads: number
   folderStructure: FolderStructure
   cookiesBrowser?: CookiesBrowser
+  fetchLyrics?: boolean
+  replayGain?: boolean
   customYtdlpPath?: string
   customFfmpegPath?: string
 }
@@ -299,6 +309,7 @@ export interface ElectronApi {
   enqueueDownloads: (items: DownloadRequest[]) => Promise<DownloadJob[]>
   cancelDownload: (jobId: string) => Promise<void>
   retryDownload: (jobId: string) => Promise<void>
+  retryAllFailedDownloads: () => Promise<DownloadJob[]>
   clearFinishedDownloads: () => Promise<DownloadJob[]>
   onDownloadQueueUpdated: (cb: (jobs: DownloadJob[]) => void) => () => void
 
@@ -306,6 +317,7 @@ export interface ElectronApi {
   getLibrary: () => Promise<{ tracks: LibraryTrack[]; playlists: LibraryPlaylist[] }>
   reorganizeLibrary: () => Promise<{ moved: number }>
   scanLibraryFolder: (externalFolderPath?: string) => Promise<{ added: number; updated: number; missing: number }>
+  fetchLibraryLyrics: (trackIds?: string[]) => Promise<{ fetched: number; skipped: number; failed: number }>
   deleteLibraryTrack: (trackId: string, deleteFromDisk: boolean) => Promise<void>
   updateLibraryTrackMeta: (
     trackId: string,
@@ -322,6 +334,7 @@ export interface ElectronApi {
   getDapProfiles: () => Promise<DapProfile[]>
   saveDapProfile: (profile: Omit<DapProfile, 'id'> & { id?: string }) => Promise<DapProfile>
   deleteDapProfile: (profileId: string) => Promise<void>
+  listMountedVolumes: () => Promise<MountedVolume[]>
   computeSyncPlan: (profileId: string) => Promise<SyncPlan>
   startDapSync: (profileId: string) => Promise<void>
   cancelDapSync: () => Promise<void>

@@ -69,6 +69,8 @@ interface AppState {
   setPlayerError: (err: string | null) => void
   playNext: () => void
   playPrev: () => void
+  jumpToQueueIndex: (index: number) => void
+  removeFromQueue: (index: number) => void
 
   enqueueRemoteTracks: (
     tracks: RemoteTrack[],
@@ -251,6 +253,29 @@ export const useAppStore = create<AppState>((set, get) => ({
       isPlaying: true,
       isBuffering: true,
       playerError: null
+    })
+  },
+
+  jumpToQueueIndex: (index) => {
+    const { playbackQueue } = get()
+    if (index < 0 || index >= playbackQueue.length) return
+    set({
+      currentTrack: playbackQueue[index],
+      queueIndex: index,
+      isPlaying: true,
+      isBuffering: true,
+      playerError: null
+    })
+  },
+
+  removeFromQueue: (index) => {
+    const { playbackQueue, queueIndex } = get()
+    if (index < 0 || index >= playbackQueue.length || index === queueIndex) return
+    const nextQueue = playbackQueue.filter((_, i) => i !== index)
+    const nextIdx = index < queueIndex ? queueIndex - 1 : queueIndex
+    set({
+      playbackQueue: nextQueue,
+      queueIndex: nextIdx
     })
   },
 

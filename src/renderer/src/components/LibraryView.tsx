@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react'
 import {
   ArrowLeft,
   Disc,
+  Download,
+  FileText,
   FolderInput,
   FolderOpen,
   ListMusic,
@@ -30,6 +32,7 @@ export const LibraryView: React.FC = () => {
     isPlaying,
     setIsPlaying,
     playItem,
+    enqueueRemoteTracks,
     pushToast
   } = useAppStore()
 
@@ -37,6 +40,8 @@ export const LibraryView: React.FC = () => {
   const [filterText, setFilterText] = useState('')
   const [sortBy, setSortBy] = useState<SortKey>('recent')
   const [scanning, setScanning] = useState(false)
+  const [fetchingLyrics, setFetchingLyrics] = useState(false)
+  const [onlyMissing, setOnlyMissing] = useState(false)
 
   // Drill-down states
   const [selectedAlbumKey, setSelectedAlbumKey] = useState<string | null>(null)
@@ -47,16 +52,19 @@ export const LibraryView: React.FC = () => {
   // Add to playlist popover trackId
   const [playlistMenuTrackId, setPlaylistMenuTrackId] = useState<string | null>(null)
 
+  const missingTracks = useMemo(() => tracks.filter((t) => t.missingOnDisk), [tracks])
+
   const filteredTracks = useMemo(() => {
     const q = filterText.trim().toLowerCase()
+    const source = onlyMissing ? missingTracks : tracks
     const base = q
-      ? tracks.filter(
+      ? source.filter(
           (t) =>
             t.title.toLowerCase().includes(q) ||
             t.artist.toLowerCase().includes(q) ||
             t.album.toLowerCase().includes(q)
         )
-      : [...tracks]
+      : [...source]
 
     base.sort((a, b) => {
       if (sortBy === 'title') return a.title.localeCompare(b.title)
@@ -66,7 +74,7 @@ export const LibraryView: React.FC = () => {
       return b.addedAt.localeCompare(a.addedAt)
     })
     return base
-  }, [tracks, filterText, sortBy])
+  }, [tracks, missingTracks, onlyMissing, filterText, sortBy])
 
   const albums = useMemo(() => {
     const map = new Map<
@@ -332,6 +340,26 @@ export const LibraryView: React.FC = () => {
         <div className="header-actions">
           <button
             className="btn btn-secondary btn-sm"
+            disabled={fetchingLyrics || tracks.length === 0}
+            onClick={async () => {
+              setFetchingLyrics(true)
+              try {
+                const res = await window.api.fetchLibraryLyrics()
+                pushToast(
+                  `Lyrics: ${res.fetched} fetched, ${res.skipped} already/skipped, ${res.failed} not found`,
+                  res.fetched > 0 ? 'success' : 'info'
+                )
+              } catch (err: unknown) {
+                pushToast(err instanceof Error ? err.message : 'Failed to fetch lyrics', 'error')
+              } finally {
+                setFetchingLyrics(false)
+              }
+            }}
+          >
+            <FileText size={15} /> {fetchingLyrics ? 'Fetching...' : 'Fetch Lyrics'}
+          </button>
+          <button
+            className="btn btn-secondary btn-sm"
             onClick={handleImportExternal}
             disabled={scanning}
           >
@@ -350,6 +378,67 @@ export const LibraryView: React.FC = () => {
           )}
         </div>
       </div>
+
+      {missingTracks.length > 0 && (
+        <div className="alert-banner warn" style={{ marginBottom: 14 }}>
+          <div>
+            <strong>{missingTracks.length} missing audio {missingTracks.length === 1 ? 'file' : 'files'}</strong>{' '}
+            detected on disk.
+          </div>
+          <div className="header-actions">
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                setSubTab('songs')
+                setOnlyMissing((v) => !v)
+              }}
+            >
+              {onlyMissing ? 'Show All Songs' : 'View Missing'}
+            </button>
+            {missingTracks.some((t) => t.sourceVideoId) && (
+              <button
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  const redownloadable = missingTracks
+                    .filter((t) => Boolean(t.sourceVideoId))
+                    .map((t) => ({
+                      videoId: t.sourceVideoId!,
+                      url:
+                        t.sourceUrl ||
+                        `https://music.youtube.com/watch?v=${t.sourceVideoId}`,
+                      title: t.title,
+                      artist: t.artist,
+                      album: t.album,
+                      trackNumber: t.trackNumber,
+                      thumbnailUrl: t.thumbnailUrl
+                    }))
+                  enqueueRemoteTracks(redownloadable)
+                }}
+              >
+                <Download size={14} /> Re-download Missing
+              </button>
+            )}
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={async () => {
+                if (
+                  window.confirm(
+                    `Remove ${missingTracks.length} missing ${missingTracks.length === 1 ? 'entry' : 'entries'} from your Library?`
+                  )
+                ) {
+                  for (const t of missingTracks) {
+                    await window.api.deleteLibraryTrack(t.id, false)
+                  }
+                  setOnlyMissing(false)
+                  pushToast(`Removed ${missingTracks.length} missing tracks`, 'info')
+                }
+              }}
+            >
+              <Trash2 size={14} /> Remove Missing
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Sub-navigation + Filter */}
       <div className="toolbar-row">

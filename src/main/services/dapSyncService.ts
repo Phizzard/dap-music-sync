@@ -1,18 +1,27 @@
+import { execFile } from 'child_process'
 import crypto from 'crypto'
 import fs from 'fs'
 import fsp from 'fs/promises'
+import os from 'os'
 import path from 'path'
+import { promisify } from 'util'
 import type {
   DapProfile,
+  DapTranscodeFormat,
   LibraryPlaylist,
   LibraryTrack,
+  MountedVolume,
   SyncPlan,
   SyncPlanItem,
   SyncProgress
 } from '@shared/types'
+import type { BinaryManager } from './binaryManager'
 import { buildRelativeMusicPath, sanitizePathSegment } from './libraryService'
 import type { LibraryService } from './libraryService'
+import { getLrcPathForAudio } from './lyricsService'
 import type { StoreService } from './storeService'
+
+const execFileAsync = promisify(execFile)
 
 const MANIFEST_FILENAME = '.ytm-dap-manifest.json'
 
@@ -36,7 +45,8 @@ export class DapSyncService {
 
   constructor(
     private store: StoreService,
-    private libraryService: LibraryService
+    private libraryService: LibraryService,
+    private binaryManager: BinaryManager
   ) {}
 
   public onProgress(cb: (progress: SyncProgress) => void): () => void {
@@ -55,6 +65,67 @@ export class DapSyncService {
 
   public getProgress(): SyncProgress {
     return { ...this.progress }
+  }
+
+  public async listMountedVolumes(): Promise<MountedVolume[]> {
+    const volumes: MountedVolume[] = []
+    if (process.platform === 'darwin') {
+      try {
+        const entries = await fsp.readdir('/Volumes', { withFileTypes: true })
+        const skip = new Set(['Macintosh HD', 'Preboot', 'Recovery', 'Update', 'VM'])
+        for (const e of entries) {
+          if (e.name.startsWith('.') || skip.has(e.name)) continue
+          if (e.isDirectory() || e.isSymbolicLink()) {
+            const full = path.join('/Volumes', e.name)
+            try {
+              const stat = await fsp.stat(full)
+              if (stat.isDirectory()) {
+                volumes.push({ name: e.name, path: full })
+              }
+            } catch {
+              // ignore unmounted symlink
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    } else if (process.platform === 'win32') {
+      for (let code = 68; code <= 90; code++) {
+        const letter = String.fromCharCode(code)
+        const root = `${letter}:\\`
+        try {
+          if (fs.existsSync(root)) {
+            volumes.push({ name: `Drive (${letter}:)`, path: root })
+          }
+        } catch {
+          // ignore
+        }
+      }
+    } else {
+      const user = os.userInfo().username
+      for (const base of [`/media/${user}`, '/media', '/mnt']) {
+        try {
+          const entries = await fsp.readdir(base, { withFileTypes: true })
+          for (const e of entries) {
+            if (!e.name.startsWith('.') && e.isDirectory()) {
+              volumes.push({ name: e.name, path: path.join(base, e.name) })
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return volumes
+  }
+
+  private getDestExtension(sourcePath: string, trackFormat: string, profile: DapProfile): string {
+    const fmt = profile.transcodeFormat
+    if (fmt && fmt !== 'original') {
+      return fmt === 'aac' ? '.m4a' : `.${fmt}`
+    }
+    return path.extname(sourcePath) || `.${trackFormat.toLowerCase()}`
   }
 
   public getProfiles(): DapProfile[] {
@@ -208,7 +279,9 @@ export class DapSyncService {
     const desiredRelPaths = new Set<string>()
 
     for (const track of tracks) {
-      const ext = path.extname(track.filePath) || `.${track.format.toLowerCase()}`
+      const srcExt = path.extname(track.filePath).toLowerCase()
+      const ext = this.getDestExtension(track.filePath, track.format, profile)
+      const isTranscode = ext.toLowerCase() !== srcExt
       const relPosix = buildRelativeMusicPath(
         {
           artist: track.artist,
@@ -223,10 +296,12 @@ export class DapSyncService {
       desiredRelPaths.add(relPosix)
 
       const destFullPath = path.join(profile.targetPath, ...relPosix.split('/'))
+      const estimatedSize =
+        isTranscode && srcExt === '.flac' ? Math.round(track.fileSize * 0.35) : track.fileSize
       let alreadySynced = false
       try {
         const destStat = await fsp.stat(destFullPath)
-        if (destStat.isFile() && destStat.size === track.fileSize) {
+        if (destStat.isFile() && (isTranscode ? destStat.size > 1024 : destStat.size === track.fileSize)) {
           alreadySynced = true
         }
       } catch {
@@ -235,7 +310,7 @@ export class DapSyncService {
 
       if (alreadySynced) {
         skippedCount++
-        skippedBytes += track.fileSize
+        skippedBytes += estimatedSize
       } else {
         toCopy.push({
           libraryTrackId: track.id,
@@ -245,10 +320,10 @@ export class DapSyncService {
           sourcePath: track.filePath,
           destRelativePath: relPosix,
           destFullPath,
-          fileSize: track.fileSize,
+          fileSize: estimatedSize,
           action: 'copy'
         })
-        toCopyBytes += track.fileSize
+        toCopyBytes += estimatedSize
       }
     }
 
@@ -364,8 +439,20 @@ export class DapSyncService {
           currentTrackTitle: `${item.artist} - ${item.title}`
         })
 
-        await this.copyFileWithProgress(item.sourcePath, item.destFullPath, (deltaBytes) => {
-          copiedBytes += deltaBytes
+        const srcExt = path.extname(item.sourcePath).toLowerCase()
+        const destExt = path.extname(item.destFullPath).toLowerCase()
+        if (
+          profile.transcodeFormat &&
+          profile.transcodeFormat !== 'original' &&
+          srcExt !== destExt
+        ) {
+          await this.transcodeTrackForDap(
+            item.sourcePath,
+            item.destFullPath,
+            profile.transcodeFormat,
+            profile.transcodeBitrate || '256k'
+          )
+          copiedBytes += item.fileSize
           this.emitProgress({
             active: true,
             profileId,
@@ -376,7 +463,28 @@ export class DapSyncService {
             totalBytes,
             currentTrackTitle: `${item.artist} - ${item.title}`
           })
-        })
+        } else {
+          await this.copyFileWithProgress(item.sourcePath, item.destFullPath, (deltaBytes) => {
+            copiedBytes += deltaBytes
+            this.emitProgress({
+              active: true,
+              profileId,
+              stage: 'copying',
+              completedFiles,
+              totalFiles,
+              copiedBytes: Math.min(totalBytes, copiedBytes),
+              totalBytes,
+              currentTrackTitle: `${item.artist} - ${item.title}`
+            })
+          })
+        }
+
+        // Copy .lrc lyrics sidecar if present alongside the library track
+        const srcLrc = getLrcPathForAudio(item.sourcePath)
+        if (fs.existsSync(srcLrc)) {
+          const destLrc = getLrcPathForAudio(item.destFullPath)
+          await fsp.copyFile(srcLrc, destLrc).catch(() => {})
+        }
 
         completedFiles++
       }
@@ -385,7 +493,7 @@ export class DapSyncService {
       const { tracks, playlistsToExport } = this.resolveSelectedTracks(profile)
       const relPathByTrackId = new Map<string, string>()
       for (const t of tracks) {
-        const ext = path.extname(t.filePath) || `.${t.format.toLowerCase()}`
+        const ext = this.getDestExtension(t.filePath, t.format, profile)
         const relPosix = buildRelativeMusicPath(
           {
             artist: t.artist,
@@ -578,6 +686,36 @@ export class DapSyncService {
       } catch {
         break
       }
+    }
+  }
+
+  private async transcodeTrackForDap(
+    sourcePath: string,
+    destPath: string,
+    format: Exclude<DapTranscodeFormat, 'original'>,
+    bitrate: string
+  ): Promise<void> {
+    await fsp.mkdir(path.dirname(destPath), { recursive: true })
+    const { ffmpegPath } = await this.binaryManager.getPaths()
+    const tempOut = `${destPath}.tmp${path.extname(destPath)}`
+
+    const codecArgs =
+      format === 'mp3'
+        ? ['-c:a', 'libmp3lame', '-b:a', bitrate, '-id3v2_version', '3', '-c:v', 'copy', '-map', '0']
+        : format === 'opus'
+          ? ['-vn', '-c:a', 'libopus', '-b:a', bitrate]
+          : ['-c:a', 'aac', '-b:a', bitrate, '-c:v', 'copy', '-map', '0']
+
+    try {
+      await execFileAsync(ffmpegPath, ['-y', '-i', sourcePath, ...codecArgs, tempOut], {
+        timeout: 120000,
+        maxBuffer: 10 * 1024 * 1024,
+        windowsHide: true
+      })
+      await fsp.rename(tempOut, destPath)
+    } catch (err) {
+      await fsp.unlink(tempOut).catch(() => {})
+      throw err
     }
   }
 }

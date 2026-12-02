@@ -15,6 +15,7 @@ import type { StoreService } from './services/storeService'
 import type { StreamService } from './services/streamService'
 import type { UpdaterService } from './services/updaterService'
 import type { UrlResolverService } from './services/urlResolver'
+import { fetchLyricsForLibraryTracks } from './services/lyricsService'
 
 export function registerIpcHandlers(services: {
   store: StoreService
@@ -130,6 +131,7 @@ export function registerIpcHandlers(services: {
   )
   ipcMain.handle('downloads:cancel', (_e, jobId: string) => downloadQueue.cancel(jobId))
   ipcMain.handle('downloads:retry', (_e, jobId: string) => downloadQueue.retry(jobId))
+  ipcMain.handle('downloads:retryAllFailed', () => downloadQueue.retryAllFailed())
   ipcMain.handle('downloads:clearFinished', () => downloadQueue.clearFinished())
 
   // Library
@@ -138,6 +140,11 @@ export function registerIpcHandlers(services: {
   ipcMain.handle('library:scan', (_e, externalFolderPath?: string) =>
     libraryService.scanLibraryFolder(externalFolderPath)
   )
+  ipcMain.handle('library:fetchLyrics', (_e, trackIds?: string[]) => {
+    const all = libraryService.getLibrary().tracks
+    const subset = trackIds && trackIds.length > 0 ? all.filter((t) => trackIds.includes(t.id)) : all
+    return fetchLyricsForLibraryTracks(subset)
+  })
   ipcMain.handle('library:deleteTrack', (_e, trackId: string, deleteFromDisk: boolean) =>
     libraryService.deleteTrack(trackId, deleteFromDisk)
   )
@@ -173,6 +180,7 @@ export function registerIpcHandlers(services: {
     dapSync.saveProfile(profile)
   )
   ipcMain.handle('dap:deleteProfile', (_e, profileId: string) => dapSync.deleteProfile(profileId))
+  ipcMain.handle('dap:listVolumes', () => dapSync.listMountedVolumes())
   ipcMain.handle('dap:computePlan', (_e, profileId: string) => dapSync.computeSyncPlan(profileId))
   ipcMain.handle('dap:startSync', (_e, profileId: string) => dapSync.startSync(profileId))
   ipcMain.handle('dap:cancelSync', () => dapSync.cancelSync())

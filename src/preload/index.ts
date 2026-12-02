@@ -58,6 +58,7 @@ const api: ElectronApi = {
   enqueueDownloads: (items: DownloadRequest[]) => ipcRenderer.invoke('downloads:enqueue', items),
   cancelDownload: (jobId: string) => ipcRenderer.invoke('downloads:cancel', jobId),
   retryDownload: (jobId: string) => ipcRenderer.invoke('downloads:retry', jobId),
+  retryAllFailedDownloads: () => ipcRenderer.invoke('downloads:retryAllFailed'),
   clearFinishedDownloads: () => ipcRenderer.invoke('downloads:clearFinished'),
   onDownloadQueueUpdated: (cb: (jobs: DownloadJob[]) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, jobs: DownloadJob[]) => cb(jobs)
@@ -70,6 +71,8 @@ const api: ElectronApi = {
   reorganizeLibrary: () => ipcRenderer.invoke('library:reorganize'),
   scanLibraryFolder: (externalFolderPath?: string) =>
     ipcRenderer.invoke('library:scan', externalFolderPath),
+  fetchLibraryLyrics: (trackIds?: string[]) =>
+    ipcRenderer.invoke('library:fetchLyrics', trackIds),
   deleteLibraryTrack: (trackId: string, deleteFromDisk: boolean) =>
     ipcRenderer.invoke('library:deleteTrack', trackId, deleteFromDisk),
   updateLibraryTrackMeta: (
@@ -99,6 +102,7 @@ const api: ElectronApi = {
   saveDapProfile: (profile: Omit<DapProfile, 'id'> & { id?: string }) =>
     ipcRenderer.invoke('dap:saveProfile', profile),
   deleteDapProfile: (profileId: string) => ipcRenderer.invoke('dap:deleteProfile', profileId),
+  listMountedVolumes: () => ipcRenderer.invoke('dap:listVolumes'),
   computeSyncPlan: (profileId: string) => ipcRenderer.invoke('dap:computePlan', profileId),
   startDapSync: (profileId: string) => ipcRenderer.invoke('dap:startSync', profileId),
   cancelDapSync: () => ipcRenderer.invoke('dap:cancelSync'),

@@ -72,7 +72,7 @@ app.whenReady().then(async () => {
     libraryService,
     searchService
   )
-  const dapSync = new DapSyncService(store, libraryService)
+  const dapSync = new DapSyncService(store, libraryService, binaryManager)
   const updater = new UpdaterService()
 
   app.on('will-quit', () => {

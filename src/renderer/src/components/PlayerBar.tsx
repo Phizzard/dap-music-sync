@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import {
   Check,
   Download,
+  ListMusic,
   Loader2,
   Pause,
   Play,
@@ -9,7 +10,8 @@ import {
   SkipForward,
   Volume2,
   VolumeX,
-  Disc3
+  Disc3,
+  X
 } from 'lucide-react'
 import { useAppStore } from '../state/useAppStore'
 import { formatDurationSec } from '../utils/format'
@@ -29,6 +31,8 @@ export const PlayerBar: React.FC = () => {
     setPlayerError,
     playNext,
     playPrev,
+    jumpToQueueIndex,
+    removeFromQueue,
     enqueueRemoteTracks
   } = useAppStore()
 
@@ -37,6 +41,7 @@ export const PlayerBar: React.FC = () => {
   const [duration, setDuration] = useState(0)
   const [volume, setVolume] = useState(0.85)
   const [muted, setMuted] = useState(false)
+  const [queueOpen, setQueueOpen] = useState(false)
 
   useEffect(() => {
     const audio = audioRef.current
@@ -115,6 +120,81 @@ export const PlayerBar: React.FC = () => {
       audioRef.current.volume = muted ? 0 : volume
     }
   }, [volume, muted])
+
+  // OS MediaSession metadata & transport controls
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return
+    if (!currentTrack) {
+      navigator.mediaSession.metadata = null
+      navigator.mediaSession.playbackState = 'none'
+      return
+    }
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+      album: currentTrack.album || '',
+      artwork: currentTrack.thumbnailUrl
+        ? [{ src: currentTrack.thumbnailUrl, sizes: '512x512', type: 'image/jpeg' }]
+        : []
+    })
+    navigator.mediaSession.setActionHandler('play', () => setIsPlaying(true))
+    navigator.mediaSession.setActionHandler('pause', () => setIsPlaying(false))
+    navigator.mediaSession.setActionHandler('previoustrack', () => playPrev())
+    navigator.mediaSession.setActionHandler('nexttrack', () => playNext())
+    navigator.mediaSession.setActionHandler('seekto', (details) => {
+      if (details.seekTime !== undefined && audioRef.current) {
+        audioRef.current.currentTime = details.seekTime
+        setCurrentTime(details.seekTime)
+      }
+    })
+  }, [currentTrack?.id])
+
+  useEffect(() => {
+    if ('mediaSession' in navigator && currentTrack) {
+      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused'
+    }
+  }, [isPlaying, currentTrack?.id])
+
+  // Keyboard shortcuts (Space: play/pause, Left/Right: seek 5s, Up/Down: volume)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent): void => {
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      if (!currentTrack) return
+      if (e.code === 'Space') {
+        e.preventDefault()
+        setIsPlaying(!isPlaying)
+      } else if (e.code === 'ArrowRight' && audioRef.current) {
+        e.preventDefault()
+        const next = Math.min(duration || 0, audioRef.current.currentTime + 5)
+        audioRef.current.currentTime = next
+        setCurrentTime(next)
+      } else if (e.code === 'ArrowLeft' && audioRef.current) {
+        e.preventDefault()
+        const prev = Math.max(0, audioRef.current.currentTime - 5)
+        audioRef.current.currentTime = prev
+        setCurrentTime(prev)
+      } else if (e.code === 'ArrowUp') {
+        e.preventDefault()
+        setMuted(false)
+        setVolume((v) => Math.min(1, Math.round((v + 0.05) * 100) / 100))
+      } else if (e.code === 'ArrowDown') {
+        e.preventDefault()
+        setMuted(false)
+        setVolume((v) => Math.max(0, Math.round((v - 0.05) * 100) / 100))
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [currentTrack?.id, isPlaying, duration])
 
   const ownedInLibrary =
     currentTrack?.source === 'local' ||
@@ -280,6 +360,15 @@ export const PlayerBar: React.FC = () => {
           )
         )}
 
+        <button
+          className={`icon-btn ${queueOpen ? 'active' : ''}`}
+          disabled={playbackQueue.length === 0}
+          onClick={() => setQueueOpen((o) => !o)}
+          title={`Up Next Queue (${playbackQueue.length})`}
+        >
+          <ListMusic size={17} />
+        </button>
+
         <div className="volume-box">
           <button
             className="icon-btn"
@@ -301,6 +390,46 @@ export const PlayerBar: React.FC = () => {
           />
         </div>
       </div>
+
+      {queueOpen && playbackQueue.length > 0 && (
+        <div className="queue-drawer">
+          <div className="queue-drawer-header">
+            <span>Up Next ({playbackQueue.length})</span>
+            <button className="icon-btn" onClick={() => setQueueOpen(false)} title="Close Queue">
+              <X size={15} />
+            </button>
+          </div>
+          <div className="queue-drawer-list">
+            {playbackQueue.map((item, idx) => {
+              const isCurrent = idx === queueIndex
+              return (
+                <div
+                  key={`${item.id}-${idx}`}
+                  className={`queue-drawer-item ${isCurrent ? 'active' : ''}`}
+                  onClick={() => jumpToQueueIndex(idx)}
+                >
+                  <div className="queue-drawer-info">
+                    <div className="queue-drawer-title">{item.title}</div>
+                    <div className="queue-drawer-sub">{item.artist}</div>
+                  </div>
+                  {!isCurrent && (
+                    <button
+                      className="icon-btn"
+                      title="Remove from queue"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        removeFromQueue(idx)
+                      }}
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
     </footer>
   )
 }

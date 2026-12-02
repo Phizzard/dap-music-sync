@@ -194,6 +194,30 @@ export const SettingsView: React.FC = () => {
             (recommended for DAP screens)
           </span>
         </label>
+
+        <label className="inline-check" style={{ marginTop: 10 }}>
+          <input
+            type="checkbox"
+            checked={settings.fetchLyrics !== false}
+            onChange={(e) => updateSettings({ fetchLyrics: e.target.checked })}
+          />
+          <span>
+            Automatically fetch synced <strong>.lrc lyrics</strong> from LRCLIB on download (synced
+            to DAPs alongside audio)
+          </span>
+        </label>
+
+        <label className="inline-check" style={{ marginTop: 10 }}>
+          <input
+            type="checkbox"
+            checked={Boolean(settings.replayGain)}
+            onChange={(e) => updateSettings({ replayGain: e.target.checked })}
+          />
+          <span>
+            Compute &amp; embed <strong>ReplayGain</strong> loudness tags on download (keeps volume
+            consistent across albums)
+          </span>
+        </label>
       </div>
 
       {/* CLI Binaries Card */}

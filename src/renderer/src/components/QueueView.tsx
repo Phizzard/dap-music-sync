@@ -31,16 +31,29 @@ export const QueueView: React.FC = () => {
           </p>
         </div>
 
-        {downloadJobs.some(
-          (j) => j.stage === 'completed' || j.stage === 'failed' || j.stage === 'cancelled'
-        ) && (
-          <button
-            className="btn btn-ghost btn-sm"
-            onClick={() => window.api.clearFinishedDownloads()}
-          >
-            <Trash2 size={14} /> Clear Finished
-          </button>
-        )}
+        <div className="header-actions">
+          {downloadJobs.some((j) => j.stage === 'failed') && (
+            <button
+              className="btn btn-secondary btn-sm"
+              onClick={async () => {
+                await window.api.retryAllFailedDownloads()
+                pushToast('Retrying all failed downloads', 'info')
+              }}
+            >
+              <RotateCcw size={14} /> Retry All Failed
+            </button>
+          )}
+          {downloadJobs.some(
+            (j) => j.stage === 'completed' || j.stage === 'failed' || j.stage === 'cancelled'
+          ) && (
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={() => window.api.clearFinishedDownloads()}
+            >
+              <Trash2 size={14} /> Clear Finished
+            </button>
+          )}
+        </div>
       </div>
 
       {downloadJobs.length === 0 ? (

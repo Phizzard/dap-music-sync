@@ -36,7 +36,9 @@ export class StoreService {
       squareCoverArt: true,
       maxConcurrentDownloads: 2,
       folderStructure: 'artist-album',
-      cookiesBrowser: 'none'
+      cookiesBrowser: 'none',
+      fetchLyrics: true,
+      replayGain: false
     }
 
     this.state = {
