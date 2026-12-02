@@ -308,7 +308,10 @@ export const SettingsView: React.FC = () => {
                 className="btn btn-primary btn-sm"
                 onClick={() => window.api.downloadAppUpdate()}
               >
-                <DownloadCloud size={15} /> Download v{appUpdateStatus.latestVersion}
+                <DownloadCloud size={15} />{' '}
+                {appUpdateStatus.isPackaged
+                  ? `Update to v${appUpdateStatus.latestVersion}`
+                  : `Download v${appUpdateStatus.latestVersion}`}
               </button>
             ) : appUpdateStatus?.stage === 'downloaded' ? (
               <button

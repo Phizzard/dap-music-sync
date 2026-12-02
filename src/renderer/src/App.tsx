@@ -152,7 +152,9 @@ export const App: React.FC = () => {
                       className="btn btn-primary btn-sm"
                       onClick={() => window.api.downloadAppUpdate()}
                     >
-                      Download v{appUpdateStatus.latestVersion}
+                      {appUpdateStatus.isPackaged
+                        ? `Update to v${appUpdateStatus.latestVersion}`
+                        : `Download v${appUpdateStatus.latestVersion}`}
                     </button>
                   )}
                   {appUpdateStatus.stage === 'downloading' && (

@@ -1,10 +1,14 @@
 import { app, shell } from 'electron'
+import { execFile, spawn } from 'child_process'
 import electronUpdater from 'electron-updater'
 import fs from 'fs'
+import fsp from 'fs/promises'
 import https from 'https'
 import path from 'path'
+import { promisify } from 'util'
 import type { AppUpdateStatus } from '@shared/types'
 
+const execFileAsync = promisify(execFile)
 const { autoUpdater } = electronUpdater
 
 export const GITHUB_OWNER = 'Phizzard'
@@ -40,10 +44,16 @@ export class UpdaterService {
   private status: AppUpdateStatus
   private listeners: Array<(status: AppUpdateStatus) => void> = []
   private useNativeAutoUpdater: boolean
+  private autoInstallAfterDownload = false
+  private pendingMacUpdate: {
+    newAppPath: string
+    targetAppPath: string
+    tempDir: string
+  } | null = null
 
   constructor() {
-    // Use electron-updater native Squirrel/NSIS engine on packaged Windows/Linux builds;
-    // use GitHub Releases direct API fallback on unsigned macOS and unpackaged dev runs.
+    // Use electron-updater native NSIS engine on packaged Windows/Linux builds;
+    // use GitHub Releases direct API + self-replacing zip updater on packaged macOS and dev runs.
     this.useNativeAutoUpdater = app.isPackaged && process.platform !== 'darwin'
 
     this.status = {
@@ -122,11 +132,20 @@ export class UpdaterService {
         stage: 'downloaded',
         latestVersion: info.version,
         downloadPercent: 100,
-        message: `Update v${info.version} is ready — restart to install.`
+        message: this.autoInstallAfterDownload
+          ? `Installing v${info.version} and restarting...`
+          : `Update v${info.version} is ready — restart to install.`
       })
+      if (this.autoInstallAfterDownload) {
+        this.autoInstallAfterDownload = false
+        setTimeout(() => {
+          autoUpdater.quitAndInstall(true, true)
+        }, 400)
+      }
     })
 
     autoUpdater.on('error', (err) => {
+      this.autoInstallAfterDownload = false
       const raw = err?.message || String(err)
       // Friendly message when repo has no published releases yet
       const noReleasesYet =
@@ -159,7 +178,7 @@ export class UpdaterService {
       return this.getStatus()
     }
 
-    // Fallback: GitHub Releases REST API (used in dev mode and on unsigned macOS builds)
+    // GitHub Releases REST API (used in dev mode and on unsigned macOS builds)
     this.emit({ stage: 'checking', error: undefined, message: 'Checking GitHub Releases...' })
     try {
       const release = await this.fetchLatestGithubRelease()
@@ -172,19 +191,31 @@ export class UpdaterService {
 
       const latestVer = release.tag_name.replace(/^v/i, '')
       if (compareSemver(latestVer, app.getVersion()) > 0) {
-        const archToken = process.arch === 'arm64' ? 'arm64' : 'x64'
+        const isArm64 = process.arch === 'arm64'
         const assets = release.assets || []
-        const dmgAsset =
-          assets.find((a) => a.name.endsWith('.dmg') && a.name.includes(archToken)) ||
-          assets.find((a) => a.name.endsWith('.dmg'))
+        const macZipAsset = isArm64
+          ? assets.find((a) => a.name.endsWith('-arm64-mac.zip')) ||
+            assets.find((a) => a.name.endsWith('-mac.zip'))
+          : assets.find((a) => a.name.endsWith('-mac.zip') && !a.name.includes('arm64')) ||
+            assets.find((a) => a.name.endsWith('-mac.zip'))
+        const macDmgAsset = isArm64
+          ? assets.find((a) => a.name.endsWith('.dmg') && a.name.includes('arm64')) ||
+            assets.find((a) => a.name.endsWith('.dmg'))
+          : assets.find((a) => a.name.endsWith('.dmg') && !a.name.includes('arm64')) ||
+            assets.find((a) => a.name.endsWith('.dmg'))
         const winAsset = assets.find((a) => a.name.endsWith('.exe'))
+
+        const chosenMacAsset = app.isPackaged && macZipAsset ? macZipAsset : macDmgAsset || macZipAsset
 
         return this.emit({
           stage: 'available',
           latestVersion: latestVer,
           releaseNotes: release.body,
           releaseUrl: release.html_url,
-          macDmgUrl: process.platform === 'darwin' ? dmgAsset?.browser_download_url : winAsset?.browser_download_url,
+          macDmgUrl:
+            process.platform === 'darwin'
+              ? chosenMacAsset?.browser_download_url
+              : winAsset?.browser_download_url,
           message: `Version ${latestVer} is available!`
         })
       }
@@ -206,12 +237,18 @@ export class UpdaterService {
 
   public async downloadUpdate(): Promise<AppUpdateStatus> {
     if (this.useNativeAutoUpdater) {
-      this.emit({ stage: 'downloading', downloadPercent: 0, message: 'Starting download...' })
-      await autoUpdater.downloadUpdate()
+      this.autoInstallAfterDownload = true
+      this.emit({ stage: 'downloading', downloadPercent: 0, message: 'Downloading update...' })
+      try {
+        await autoUpdater.downloadUpdate()
+      } catch (err: unknown) {
+        this.autoInstallAfterDownload = false
+        const msg = err instanceof Error ? err.message : String(err)
+        this.emit({ stage: 'error', error: msg, message: 'Failed to download update.' })
+      }
       return this.getStatus()
     }
 
-    // Unsigned macOS / dev mode installer download
     const assetUrl = this.status.macDmgUrl
     if (!assetUrl) {
       if (this.status.releaseUrl) {
@@ -222,29 +259,136 @@ export class UpdaterService {
 
     const fileName =
       path.basename(new URL(assetUrl).pathname) ||
-      `DAP-Music-Sync-${this.status.latestVersion}.dmg`
+      `DAP-Music-Sync-${this.status.latestVersion}.zip`
+
+    // Packaged macOS 1-click self-update via .zip extraction & bundle replacement
+    if (app.isPackaged && process.platform === 'darwin' && fileName.endsWith('.zip')) {
+      try {
+        const tempDir = path.join(app.getPath('temp'), `dap-music-sync-update-${Date.now()}`)
+        const extractDir = path.join(tempDir, 'extracted')
+        const zipPath = path.join(tempDir, fileName)
+        await fsp.mkdir(extractDir, { recursive: true })
+
+        this.emit({
+          stage: 'downloading',
+          downloadPercent: 1,
+          message: `Downloading v${this.status.latestVersion}...`
+        })
+        await this.downloadAssetWithRedirects(assetUrl, zipPath, (pct) => {
+          this.emit({
+            stage: 'downloading',
+            downloadPercent: pct,
+            message: `Downloading v${this.status.latestVersion} (${pct}%)...`
+          })
+        })
+
+        this.emit({
+          stage: 'downloading',
+          downloadPercent: 100,
+          message: `Installing v${this.status.latestVersion} and restarting...`
+        })
+
+        await execFileAsync('/usr/bin/ditto', ['-xk', zipPath, extractDir], { timeout: 120000 })
+        const entries = await fsp.readdir(extractDir)
+        const appBundleName = entries.find((e) => e.endsWith('.app'))
+        if (!appBundleName) {
+          throw new Error('Update archive did not contain an application bundle.')
+        }
+        const newAppPath = path.join(extractDir, appBundleName)
+        await execFileAsync('/usr/bin/xattr', ['-cr', newAppPath]).catch(() => {})
+
+        const runningBundle = path.resolve(app.getPath('exe'), '../../..')
+        const targetAppPath =
+          runningBundle.endsWith('.app') && !runningBundle.startsWith('/Volumes/')
+            ? runningBundle
+            : path.join('/Applications', appBundleName)
+
+        this.pendingMacUpdate = { newAppPath, targetAppPath, tempDir }
+        this.emit({
+          stage: 'downloaded',
+          downloadPercent: 100,
+          message: `Restarting to apply v${this.status.latestVersion}...`
+        })
+
+        setTimeout(() => {
+          this.applyPendingMacUpdateAndRelaunch().catch((err) => {
+            console.error('Failed to apply macOS update:', err)
+          })
+        }, 300)
+
+        return this.getStatus()
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err)
+        return this.emit({
+          stage: 'error',
+          error: msg,
+          message: 'Auto-update failed.'
+        })
+      }
+    }
+
+    // Dev mode / fallback installer download
     const destPath = path.join(app.getPath('downloads'), fileName)
-
     this.emit({ stage: 'downloading', downloadPercent: 1, message: `Downloading ${fileName}...` })
-    await this.downloadAssetWithRedirects(assetUrl, destPath, (pct) => {
-      this.emit({
-        stage: 'downloading',
-        downloadPercent: pct,
-        message: `Downloading ${fileName} (${pct}%)...`
+    try {
+      await this.downloadAssetWithRedirects(assetUrl, destPath, (pct) => {
+        this.emit({
+          stage: 'downloading',
+          downloadPercent: pct,
+          message: `Downloading ${fileName} (${pct}%)...`
+        })
       })
-    })
+      return this.emit({
+        stage: 'downloaded',
+        downloadPercent: 100,
+        downloadedFilePath: destPath,
+        message: `Downloaded installer to Downloads (${fileName}).`
+      })
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err)
+      return this.emit({ stage: 'error', error: msg, message: 'Failed to download update.' })
+    }
+  }
 
-    return this.emit({
-      stage: 'downloaded',
-      downloadPercent: 100,
-      downloadedFilePath: destPath,
-      message: `Downloaded installer to Downloads (${fileName}).`
+  private async applyPendingMacUpdateAndRelaunch(): Promise<void> {
+    if (!this.pendingMacUpdate) return
+    const { newAppPath, targetAppPath, tempDir } = this.pendingMacUpdate
+    this.pendingMacUpdate = null
+
+    const esc = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`
+    const scriptPath = path.join(tempDir, 'apply-update.sh')
+    const script = [
+      '#!/bin/sh',
+      `PID=${process.pid}`,
+      'while kill -0 "$PID" 2>/dev/null; do sleep 0.2; done',
+      `TARGET=${esc(targetAppPath)}`,
+      `SOURCE=${esc(newAppPath)}`,
+      `TMPDIR=${esc(tempDir)}`,
+      'if ! (rm -rf "$TARGET" && mv "$SOURCE" "$TARGET") 2>/dev/null; then',
+      '  /usr/bin/osascript -e "do shell script \\"rm -rf \'$TARGET\' && mv \'$SOURCE\' \'$TARGET\'\\" with administrator privileges"',
+      'fi',
+      'rm -rf "$TMPDIR"',
+      'open -n "$TARGET"',
+      ''
+    ].join('\n')
+
+    await fsp.writeFile(scriptPath, script, { mode: 0o755 })
+    const child = spawn('/bin/sh', [scriptPath], {
+      detached: true,
+      stdio: 'ignore'
     })
+    child.unref()
+    app.quit()
   }
 
   public async quitAndInstall(): Promise<void> {
     if (this.useNativeAutoUpdater) {
-      autoUpdater.quitAndInstall(false, true)
+      autoUpdater.quitAndInstall(true, true)
+      return
+    }
+
+    if (this.pendingMacUpdate) {
+      await this.applyPendingMacUpdateAndRelaunch()
       return
     }
 
