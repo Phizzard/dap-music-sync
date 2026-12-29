@@ -2,7 +2,7 @@
 
 All notable changes to **DAP Music Sync** are documented in this file.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-28
 
 ### Added
 - **HiBy R1 Wireless Wi-Fi Sync**: Added HiBy OS HTTP/CGI (`thttpd` port `4399`) wireless transfer support inside **DAP Sync**, including LAN device discovery (**Scan Network for HiBy R1**), connection testing, one-button incremental syncing, optional on-the-fly transcoding, `.lrc` sidecar uploads, `.m3u8` playlist exports, and mirror pruning.
