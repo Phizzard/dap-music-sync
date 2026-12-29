@@ -9,12 +9,14 @@ import {
   RefreshCw,
   Search,
   Trash2,
-  Usb
+  Usb,
+  Wifi
 } from 'lucide-react'
 import type {
   DapProfile,
   DapTranscodeFormat,
   FolderStructure,
+  HibyWifiDevice,
   MountedVolume,
   SyncPlan
 } from '@shared/types'
@@ -40,6 +42,12 @@ export const DapSyncView: React.FC = () => {
   const [selectorSearch, setSelectorSearch] = useState('')
   const [showCopyDetails, setShowCopyDetails] = useState(false)
   const [volumes, setVolumes] = useState<MountedVolume[]>([])
+  const [discoveredWifi, setDiscoveredWifi] = useState<HibyWifiDevice[]>([])
+  const [scanningWifi, setScanningWifi] = useState(false)
+  const [testingWifi, setTestingWifi] = useState(false)
+  const [wifiHostDraft, setWifiHostDraft] = useState('')
+  const [wifiPortDraft, setWifiPortDraft] = useState('4399')
+  const [wifiBasePathDraft, setWifiBasePathDraft] = useState('')
 
   const refreshVolumes = async (): Promise<void> => {
     try {
@@ -66,6 +74,13 @@ export const DapSyncView: React.FC = () => {
     () => dapProfiles.find((p) => p.id === activeProfileId) || null,
     [dapProfiles, activeProfileId]
   )
+
+  useEffect(() => {
+    if (!activeProfile) return
+    setWifiHostDraft(activeProfile.wifiHost || '')
+    setWifiPortDraft(String(activeProfile.wifiPort || 4399))
+    setWifiBasePathDraft(activeProfile.wifiBasePath ?? 'Music')
+  }, [activeProfile?.id])
 
   const albums = useMemo(() => {
     const map = new Map<string, { key: string; album: string; artist: string; count: number; bytes: number }>()
@@ -140,7 +155,11 @@ export const DapSyncView: React.FC = () => {
     }
   }, [
     activeProfile?.id,
+    activeProfile?.transportMode,
     activeProfile?.targetPath,
+    activeProfile?.wifiHost,
+    activeProfile?.wifiPort,
+    activeProfile?.wifiBasePath,
     activeProfile?.syncMode,
     activeProfile?.folderTemplate,
     activeProfile?.transcodeFormat,
@@ -160,6 +179,7 @@ export const DapSyncView: React.FC = () => {
     const picked = await window.api.pickDirectory('Select DAP / SD Card Music Folder')
     const saved = await window.api.saveDapProfile({
       name: picked ? picked.split(/[\\/]/).filter(Boolean).pop() || 'My DAP' : 'My DAP Player',
+      transportMode: 'usb',
       targetPath: picked || '',
       syncMode: 'all',
       selectedTrackIds: [],
@@ -175,15 +195,113 @@ export const DapSyncView: React.FC = () => {
     pushToast(`Created sync target "${saved.name}"`, 'success')
   }
 
+  const createWifiProfile = async (): Promise<void> => {
+    const saved = await window.api.saveDapProfile({
+      name: 'HiBy R1 (Wi-Fi)',
+      transportMode: 'hiby-wifi',
+      targetPath: '',
+      wifiHost: '',
+      wifiPort: 4399,
+      wifiBasePath: 'Music',
+      syncMode: 'all',
+      selectedTrackIds: [],
+      selectedAlbums: [],
+      selectedArtists: [],
+      selectedPlaylistIds: [],
+      folderTemplate: 'artist-album',
+      exportM3u8: true,
+      mirrorDeletions: false
+    })
+    await refreshDapProfiles()
+    setActiveProfileId(saved.id)
+    pushToast('Created HiBy R1 Wi-Fi target. Enter IP or scan your network.', 'success')
+  }
+
   const updateActiveProfile = async (patch: Partial<DapProfile>): Promise<void> => {
     if (!activeProfile) return
     await window.api.saveDapProfile({ ...activeProfile, ...patch })
     await refreshDapProfiles()
   }
 
+  const commitWifiDrafts = async (): Promise<void> => {
+    if (!activeProfile) return
+    const parsedPort = parseInt(wifiPortDraft, 10)
+    const cleanPort = !isNaN(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 4399
+    const cleanHost = wifiHostDraft.trim()
+    const cleanBase = wifiBasePathDraft.trim()
+    if (
+      cleanHost === (activeProfile.wifiHost || '') &&
+      cleanPort === (activeProfile.wifiPort || 4399) &&
+      cleanBase === (activeProfile.wifiBasePath ?? 'Music')
+    ) {
+      return
+    }
+    await updateActiveProfile({
+      wifiHost: cleanHost,
+      wifiPort: cleanPort,
+      wifiBasePath: cleanBase
+    })
+  }
+
+  const handleScanWifi = async (): Promise<void> => {
+    setScanningWifi(true)
+    try {
+      const found = await window.api.discoverHibyWifi()
+      setDiscoveredWifi(found)
+      if (found.length > 0) {
+        const first = found[0]
+        setWifiHostDraft(first.host)
+        setWifiPortDraft(String(first.port))
+        await updateActiveProfile({
+          wifiHost: first.host,
+          wifiPort: first.port,
+          wifiBasePath: wifiBasePathDraft.trim()
+        })
+        pushToast(`Found ${first.name || 'HiBy R1'} at ${first.host}:${first.port}`, 'success')
+      } else {
+        pushToast(
+          'No HiBy R1 found on Wi-Fi. Confirm "Import music via WiFi" is open on the player and type its IP manually.',
+          'info'
+        )
+      }
+    } catch (err: unknown) {
+      pushToast(err instanceof Error ? err.message : 'Wi-Fi scan failed', 'error')
+    } finally {
+      setScanningWifi(false)
+    }
+  }
+
+  const handleTestWifi = async (): Promise<void> => {
+    if (!activeProfile) return
+    setTestingWifi(true)
+    try {
+      await commitWifiDrafts()
+      const parsedPort = parseInt(wifiPortDraft, 10)
+      const port = !isNaN(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 4399
+      const res = await window.api.testHibyWifi(wifiHostDraft, port)
+      if (res.reachable) {
+        setWifiHostDraft(res.host)
+        setWifiPortDraft(String(res.port))
+        await updateActiveProfile({ wifiHost: res.host, wifiPort: res.port })
+        await reloadPlan(activeProfile.id)
+        pushToast(`Connected to ${res.name || 'HiBy R1'} (${res.host}:${res.port})`, 'success')
+      } else {
+        await reloadPlan(activeProfile.id)
+        pushToast(res.error || 'Could not reach HiBy R1 on Wi-Fi', 'error')
+      }
+    } catch (err: unknown) {
+      pushToast(err instanceof Error ? err.message : 'Wi-Fi connection test failed', 'error')
+    } finally {
+      setTestingWifi(false)
+    }
+  }
+
   const handleStartSync = async (): Promise<void> => {
     if (!activeProfile) return
     try {
+      if (activeProfile.transportMode === 'hiby-wifi') {
+        await commitWifiDrafts()
+      }
       await window.api.startDapSync(activeProfile.id)
       await refreshDapProfiles()
       pushToast(`DAP Sync finished for "${activeProfile.name}"!`, 'success')
@@ -193,6 +311,7 @@ export const DapSyncView: React.FC = () => {
   }
 
   const q = selectorSearch.trim().toLowerCase()
+  const isWifiMode = activeProfile?.transportMode === 'hiby-wifi'
 
   return (
     <div className="view-container">
@@ -200,13 +319,18 @@ export const DapSyncView: React.FC = () => {
         <div>
           <h1>DAP & Directory Sync</h1>
           <p className="subtext">
-            Incrementally sync your entire Library or chosen albums, playlists, and songs to a
-            mounted Digital Audio Player, microSD card, or local folder.
+            Incrementally sync your entire Library or chosen albums, playlists, and songs via USB,
+            local folder, or HiBy R1 Wi-Fi transfer.
           </p>
         </div>
-        <button className="btn btn-primary btn-sm" onClick={createNewProfile}>
-          <Plus size={15} /> New Sync Target
-        </button>
+        <div className="header-actions">
+          <button className="btn btn-secondary btn-sm" onClick={createWifiProfile}>
+            <Wifi size={15} /> New HiBy R1 Wi-Fi
+          </button>
+          <button className="btn btn-primary btn-sm" onClick={createNewProfile}>
+            <Plus size={15} /> New USB / Folder
+          </button>
+        </div>
       </div>
 
       {dapProfiles.length === 0 ? (
@@ -216,32 +340,46 @@ export const DapSyncView: React.FC = () => {
           </div>
           <h2>Set Up Your First DAP or Sync Folder</h2>
           <p>
-            Target any local directory, USB-connected DAP internal drive, or microSD card (e.g.,{' '}
-            <code>E:\Music</code> or <code>/Volumes/DAP/Music</code>). Only new or changed songs
-            are copied on each sync.
+            Target any USB-connected DAP / microSD card (e.g., <code>E:\Music</code> or{' '}
+            <code>/Volumes/DAP/Music</code>), or sync wirelessly over Wi-Fi directly to a{' '}
+            <strong>HiBy R1</strong>. Only new or changed songs are transferred on each sync.
           </p>
-          <button className="btn btn-primary" onClick={createNewProfile}>
-            <Plus size={16} /> Choose Target Directory
-          </button>
+          <div className="header-actions">
+            <button className="btn btn-primary" onClick={createNewProfile}>
+              <Usb size={16} /> Choose USB / Folder
+            </button>
+            <button className="btn btn-secondary" onClick={createWifiProfile}>
+              <Wifi size={16} /> Connect HiBy R1 (Wi-Fi)
+            </button>
+          </div>
         </div>
       ) : (
         <div className="dap-layout">
           {/* Left Rail: Target Profiles */}
           <aside className="dap-profiles-rail">
             <div className="rail-label">Saved Targets</div>
-            {dapProfiles.map((p) => (
-              <button
-                key={p.id}
-                className={`dap-profile-btn ${p.id === activeProfile?.id ? 'active' : ''}`}
-                onClick={() => setActiveProfileId(p.id)}
-              >
-                <HardDrive size={17} />
-                <div className="dap-profile-btn-text">
-                  <div className="name">{p.name}</div>
-                  <div className="path">{p.targetPath || 'No folder set'}</div>
-                </div>
-              </button>
-            ))}
+            {dapProfiles.map((p) => {
+              const wifi = p.transportMode === 'hiby-wifi'
+              return (
+                <button
+                  key={p.id}
+                  className={`dap-profile-btn ${p.id === activeProfile?.id ? 'active' : ''}`}
+                  onClick={() => setActiveProfileId(p.id)}
+                >
+                  {wifi ? <Wifi size={17} /> : <HardDrive size={17} />}
+                  <div className="dap-profile-btn-text">
+                    <div className="name">{p.name}</div>
+                    <div className="path">
+                      {wifi
+                        ? p.wifiHost
+                          ? `${p.wifiHost}:${p.wifiPort || 4399}`
+                          : 'No Wi-Fi IP set'
+                        : p.targetPath || 'No folder set'}
+                    </div>
+                  </div>
+                </button>
+              )
+            })}
           </aside>
 
           {/* Main DAP Configuration & Sync Plan */}
@@ -272,63 +410,196 @@ export const DapSyncView: React.FC = () => {
                 </div>
 
                 <div className="field-block" style={{ marginTop: 12 }}>
-                  <label>Target Directory (DAP Drive / SD Card / Local Folder)</label>
-                  <div className="path-picker-row">
-                    <input
-                      type="text"
-                      value={activeProfile.targetPath}
-                      placeholder="Select a target directory..."
-                      onChange={(e) => updateActiveProfile({ targetPath: e.target.value })}
-                    />
+                  <label>Connection Type</label>
+                  <div className="segmented-toggle" style={{ maxWidth: 420 }}>
                     <button
-                      className="btn btn-secondary btn-sm"
-                      onClick={async () => {
-                        const chosen = await window.api.pickDirectory(
-                          'Select Target Sync Directory',
-                          activeProfile.targetPath
-                        )
-                        if (chosen) updateActiveProfile({ targetPath: chosen })
+                      type="button"
+                      className={!isWifiMode ? 'active' : ''}
+                      onClick={() => updateActiveProfile({ transportMode: 'usb' })}
+                    >
+                      <Usb size={14} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />
+                      USB / Local Folder
+                    </button>
+                    <button
+                      type="button"
+                      className={isWifiMode ? 'active' : ''}
+                      onClick={() =>
+                        updateActiveProfile({
+                          transportMode: 'hiby-wifi',
+                          wifiPort: activeProfile.wifiPort || 4399,
+                          wifiBasePath: activeProfile.wifiBasePath ?? 'Music'
+                        })
+                      }
+                    >
+                      <Wifi size={14} style={{ marginRight: 6, verticalAlign: 'text-bottom' }} />
+                      HiBy R1 (Wi-Fi)
+                    </button>
+                  </div>
+                </div>
+
+                {isWifiMode ? (
+                  <div className="field-block" style={{ marginTop: 12 }}>
+                    <label>HiBy R1 Wi-Fi Transfer Settings</label>
+                    <p className="subtext" style={{ marginTop: 2, marginBottom: 10, fontSize: 12 }}>
+                      On your HiBy R1, open <strong>Wireless → Import music via WiFi</strong> and keep
+                      that screen active on the same Wi-Fi network.
+                    </p>
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'minmax(180px, 1.4fr) 100px minmax(160px, 1.2fr)',
+                        gap: 8
                       }}
                     >
-                      Browse...
-                    </button>
-                    {activeProfile.targetPath && (
+                      <div>
+                        <span className="subtext" style={{ fontSize: 11, display: 'block', marginBottom: 4 }}>
+                          Device IP / URL
+                        </span>
+                        <input
+                          type="text"
+                          value={wifiHostDraft}
+                          placeholder="192.168.1.42"
+                          onChange={(e) => setWifiHostDraft(e.target.value)}
+                          onBlur={commitWifiDrafts}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleTestWifi()
+                          }}
+                        />
+                      </div>
+                      <div>
+                        <span className="subtext" style={{ fontSize: 11, display: 'block', marginBottom: 4 }}>
+                          Port
+                        </span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={wifiPortDraft}
+                          onChange={(e) => setWifiPortDraft(e.target.value)}
+                          onBlur={commitWifiDrafts}
+                        />
+                      </div>
+                      <div>
+                        <span className="subtext" style={{ fontSize: 11, display: 'block', marginBottom: 4 }}>
+                          SD Folder (blank = SD root)
+                        </span>
+                        <input
+                          type="text"
+                          value={wifiBasePathDraft}
+                          placeholder="Music"
+                          onChange={(e) => setWifiBasePathDraft(e.target.value)}
+                          onBlur={commitWifiDrafts}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="header-actions" style={{ marginTop: 10, flexWrap: 'wrap' }}>
                       <button
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => window.api.openPath(activeProfile.targetPath)}
-                        title="Open in Explorer / Finder"
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={handleTestWifi}
+                        disabled={testingWifi || syncProgress.active}
                       >
-                        <FolderOpen size={15} />
+                        {testingWifi ? (
+                          <Loader2 size={14} className="spin" />
+                        ) : (
+                          <RefreshCw size={14} />
+                        )}
+                        Test Connection
                       </button>
-                    )}
-                  </div>
-                  {volumes.length > 0 && (
-                    <div className="header-actions" style={{ marginTop: 8, flexWrap: 'wrap' }}>
-                      <span className="subtext" style={{ fontSize: 12 }}>
-                        Detected drives:
-                      </span>
-                      {volumes.map((v) => (
-                        <button
-                          key={v.path}
-                          type="button"
-                          className={`pill ${activeProfile.targetPath === v.path ? 'active' : ''}`}
-                          onClick={() => updateActiveProfile({ targetPath: v.path })}
-                          title={v.path}
-                        >
-                          {v.name}
-                        </button>
-                      ))}
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
-                        onClick={refreshVolumes}
-                        title="Refresh connected drives"
+                        onClick={handleScanWifi}
+                        disabled={scanningWifi || syncProgress.active}
                       >
-                        Refresh
+                        {scanningWifi ? (
+                          <Loader2 size={14} className="spin" />
+                        ) : (
+                          <Search size={14} />
+                        )}
+                        Scan Network for HiBy R1
                       </button>
+                      {discoveredWifi.map((dev) => (
+                        <button
+                          key={`${dev.host}:${dev.port}`}
+                          type="button"
+                          className={`pill ${activeProfile.wifiHost === dev.host ? 'active' : ''}`}
+                          onClick={async () => {
+                            setWifiHostDraft(dev.host)
+                            setWifiPortDraft(String(dev.port))
+                            await updateActiveProfile({
+                              wifiHost: dev.host,
+                              wifiPort: dev.port,
+                              wifiBasePath: wifiBasePathDraft.trim()
+                            })
+                          }}
+                        >
+                          {dev.name || 'HiBy R1'} ({dev.host})
+                        </button>
+                      ))}
                     </div>
-                  )}
-                </div>
+                  </div>
+                ) : (
+                  <div className="field-block" style={{ marginTop: 12 }}>
+                    <label>Target Directory (DAP Drive / SD Card / Local Folder)</label>
+                    <div className="path-picker-row">
+                      <input
+                        type="text"
+                        value={activeProfile.targetPath}
+                        placeholder="Select a target directory..."
+                        onChange={(e) => updateActiveProfile({ targetPath: e.target.value })}
+                      />
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={async () => {
+                          const chosen = await window.api.pickDirectory(
+                            'Select Target Sync Directory',
+                            activeProfile.targetPath
+                          )
+                          if (chosen) updateActiveProfile({ targetPath: chosen })
+                        }}
+                      >
+                        Browse...
+                      </button>
+                      {activeProfile.targetPath && (
+                        <button
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => window.api.openPath(activeProfile.targetPath)}
+                          title="Open in Explorer / Finder"
+                        >
+                          <FolderOpen size={15} />
+                        </button>
+                      )}
+                    </div>
+                    {volumes.length > 0 && (
+                      <div className="header-actions" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+                        <span className="subtext" style={{ fontSize: 12 }}>
+                          Detected drives:
+                        </span>
+                        {volumes.map((v) => (
+                          <button
+                            key={v.path}
+                            type="button"
+                            className={`pill ${activeProfile.targetPath === v.path ? 'active' : ''}`}
+                            onClick={() => updateActiveProfile({ targetPath: v.path })}
+                            title={v.path}
+                          >
+                            {v.name}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={refreshVolumes}
+                          title="Refresh connected drives"
+                        >
+                          Refresh
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Drive Space Meter */}
                 {plan && (
@@ -339,20 +610,27 @@ export const DapSyncView: React.FC = () => {
                       >
                         {plan.targetAvailable ? (
                           <>
-                            <CheckCircle2 size={13} /> Target Ready
+                            <CheckCircle2 size={13} />{' '}
+                            {isWifiMode ? 'HiBy R1 Wi-Fi Ready' : 'Target Ready'}
                           </>
                         ) : (
                           <>
-                            <AlertTriangle size={13} /> Target Unavailable
+                            <AlertTriangle size={13} />{' '}
+                            {isWifiMode ? 'HiBy R1 Offline' : 'Target Unavailable'}
                           </>
                         )}
                       </span>
 
-                      {plan.freeBytes !== undefined && plan.totalBytes !== undefined && (
+                      {plan.freeBytes !== undefined && plan.totalBytes !== undefined ? (
                         <span className="drive-space-text">
                           <strong>{formatBytes(plan.freeBytes)} free</strong> of{' '}
                           {formatBytes(plan.totalBytes)}
                         </span>
+                      ) : (
+                        isWifiMode &&
+                        plan.targetAvailable && (
+                          <span className="drive-space-text">{plan.targetPath}</span>
+                        )
                       )}
                     </div>
 
@@ -822,7 +1100,7 @@ export const DapSyncView: React.FC = () => {
                       <strong>
                         <Loader2 size={15} className="spin" style={{ marginRight: 6 }} />
                         {syncProgress.stage === 'copying'
-                          ? `Copying ${syncProgress.completedFiles + 1} of ${syncProgress.totalFiles}`
+                          ? `${isWifiMode ? 'Uploading' : 'Copying'} ${Math.min(syncProgress.totalFiles, syncProgress.completedFiles + 1)} of ${syncProgress.totalFiles}`
                           : syncProgress.stage.toUpperCase()}
                       </strong>
                       <span>
@@ -869,7 +1147,7 @@ export const DapSyncView: React.FC = () => {
                       }
                       onClick={handleStartSync}
                     >
-                      <Usb size={16} />{' '}
+                      {isWifiMode ? <Wifi size={16} /> : <Usb size={16} />}{' '}
                       {plan && plan.toCopy.length > 0
                         ? `Sync ${plan.toCopy.length} Tracks (${formatBytes(plan.toCopyBytes)})`
                         : 'Run Sync & Update Manifest / Playlists'}

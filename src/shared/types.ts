@@ -139,10 +139,25 @@ export interface LibraryPlaylist {
 
 export type DapSyncMode = 'all' | 'selected'
 
+export type DapTransportMode = 'usb' | 'hiby-wifi'
+
+export interface HibyWifiDevice {
+  host: string
+  port: number
+  name?: string
+  sdRoot: string
+  reachable: boolean
+  error?: string
+}
+
 export interface DapProfile {
   id: string
   name: string
+  transportMode?: DapTransportMode
   targetPath: string
+  wifiHost?: string
+  wifiPort?: number
+  wifiBasePath?: string
   syncMode: DapSyncMode
   selectedTrackIds: string[]
   selectedAlbums: string[] // key: `${artist}|||${album}`
@@ -351,6 +366,8 @@ export interface ElectronApi {
   saveDapProfile: (profile: Omit<DapProfile, 'id'> & { id?: string }) => Promise<DapProfile>
   deleteDapProfile: (profileId: string) => Promise<void>
   listMountedVolumes: () => Promise<MountedVolume[]>
+  testHibyWifi: (host: string, port?: number) => Promise<HibyWifiDevice>
+  discoverHibyWifi: () => Promise<HibyWifiDevice[]>
   computeSyncPlan: (profileId: string) => Promise<SyncPlan>
   startDapSync: (profileId: string) => Promise<void>
   cancelDapSync: () => Promise<void>

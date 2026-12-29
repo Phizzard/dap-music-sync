@@ -8,6 +8,7 @@ import { promisify } from 'util'
 import type {
   DapProfile,
   DapTranscodeFormat,
+  HibyWifiDevice,
   LibraryPlaylist,
   LibraryTrack,
   MountedVolume,
@@ -16,6 +17,12 @@ import type {
   SyncProgress
 } from '@shared/types'
 import type { BinaryManager } from './binaryManager'
+import {
+  HibyWifiService,
+  joinRemoteRelPath,
+  normalizeRemoteDir,
+  resolveRemoteTargetRoot
+} from './hibyWifiService'
 import { buildRelativeMusicPath, sanitizePathSegment } from './libraryService'
 import type { LibraryService } from './libraryService'
 import { getLrcPathForAudio } from './lyricsService'
@@ -32,6 +39,7 @@ interface DapManifest {
 }
 
 export class DapSyncService {
+  private hibyWifi = new HibyWifiService()
   private progress: SyncProgress = {
     active: false,
     stage: 'idle',
@@ -41,6 +49,7 @@ export class DapSyncService {
     totalBytes: 0
   }
   private cancelRequested = false
+  private syncAbortController: AbortController | null = null
   private listeners: Array<(progress: SyncProgress) => void> = []
 
   constructor(
@@ -48,6 +57,14 @@ export class DapSyncService {
     private libraryService: LibraryService,
     private binaryManager: BinaryManager
   ) {}
+
+  public async testWifiConnection(host: string, port?: number): Promise<HibyWifiDevice> {
+    return this.hibyWifi.testConnection(host, port)
+  }
+
+  public async discoverWifiDevices(): Promise<HibyWifiDevice[]> {
+    return this.hibyWifi.discoverDevices()
+  }
 
   public onProgress(cb: (progress: SyncProgress) => void): () => void {
     this.listeners.push(cb)
@@ -221,11 +238,213 @@ export class DapSyncService {
     }
   }
 
+  private async readWifiManifest(
+    host: string,
+    port: number,
+    remoteRoot: string
+  ): Promise<DapManifest | null> {
+    try {
+      const buf = await this.hibyWifi.downloadBuffer(
+        host,
+        port,
+        joinRemoteRelPath(remoteRoot, MANIFEST_FILENAME)
+      )
+      if (!buf || buf.length === 0) return null
+      return JSON.parse(buf.toString('utf-8')) as DapManifest
+    } catch {
+      return null
+    }
+  }
+
+  private async getRemoteDirFileMap(
+    host: string,
+    port: number,
+    remoteDir: string,
+    cache: Map<string, Map<string, number> | null>
+  ): Promise<Map<string, number> | null> {
+    const key = normalizeRemoteDir(remoteDir)
+    if (cache.has(key)) {
+      return cache.get(key) || null
+    }
+    try {
+      const entries = await this.hibyWifi.listDirectory(host, port, key)
+      if (!entries) {
+        cache.set(key, null)
+        return null
+      }
+      const fileMap = new Map<string, number>()
+      for (const e of entries) {
+        if (!e.isDir && e.name) {
+          fileMap.set(e.name.toLowerCase(), e.size ?? 0)
+        }
+      }
+      cache.set(key, fileMap)
+      return fileMap
+    } catch {
+      cache.set(key, null)
+      return null
+    }
+  }
+
+  private async computeWifiSyncPlan(
+    profile: DapProfile,
+    tracks: LibraryTrack[],
+    playlistsToExport: LibraryPlaylist[]
+  ): Promise<SyncPlan> {
+    const profileId = profile.id
+    const rawHost = (profile.wifiHost || '').trim()
+    const port = profile.wifiPort || 4399
+
+    if (!rawHost) {
+      return {
+        profileId,
+        targetPath: '',
+        targetAvailable: false,
+        toCopy: [],
+        skippedCount: 0,
+        skippedBytes: 0,
+        toCopyBytes: 0,
+        totalSelectedCount: tracks.length,
+        toRemoveRelativePaths: [],
+        playlistsToExport: playlistsToExport.length,
+        insufficientSpace: false,
+        warning: 'Enter your HiBy R1 IP address or click Scan Network to detect it.'
+      }
+    }
+
+    const conn = await this.hibyWifi.testConnection(rawHost, port)
+    const remoteRoot = resolveRemoteTargetRoot(conn.sdRoot, profile.wifiBasePath)
+    const displayTarget = `http://${conn.host || rawHost}:${conn.port}${profile.wifiBasePath ? `/${profile.wifiBasePath.replace(/^\/+/, '')}` : ''}`
+
+    if (!conn.reachable) {
+      return {
+        profileId,
+        targetPath: displayTarget,
+        targetAvailable: false,
+        toCopy: [],
+        skippedCount: 0,
+        skippedBytes: 0,
+        toCopyBytes: 0,
+        totalSelectedCount: tracks.length,
+        toRemoveRelativePaths: [],
+        playlistsToExport: playlistsToExport.length,
+        insufficientSpace: false,
+        warning:
+          conn.error ||
+          'HiBy R1 is unreachable. Open Wireless → Import music via WiFi on your HiBy R1.'
+      }
+    }
+
+    const dirCache = new Map<string, Map<string, number> | null>()
+    const toCopy: SyncPlanItem[] = []
+    let skippedCount = 0
+    let skippedBytes = 0
+    let toCopyBytes = 0
+    const desiredRelPaths = new Set<string>()
+
+    for (const track of tracks) {
+      const srcExt = path.extname(track.filePath).toLowerCase()
+      const ext = this.getDestExtension(track.filePath, track.format, profile)
+      const isTranscode = ext.toLowerCase() !== srcExt
+      const relPosix = buildRelativeMusicPath(
+        {
+          artist: track.artist,
+          album: track.album,
+          title: track.title,
+          trackNumber: track.trackNumber,
+          isSingle: track.isSingle
+        },
+        ext,
+        profile.folderTemplate
+      )
+      desiredRelPaths.add(relPosix)
+
+      const destFullPath = joinRemoteRelPath(remoteRoot, relPosix)
+      const parentPosix = path.posix.dirname(relPosix)
+      const remoteParentDir =
+        parentPosix === '.' ? remoteRoot : joinRemoteRelPath(remoteRoot, `${parentPosix}/`)
+      const fileNameLower = path.posix.basename(relPosix).toLowerCase()
+
+      const estimatedSize =
+        isTranscode && srcExt === '.flac' ? Math.round(track.fileSize * 0.35) : track.fileSize
+
+      const fileMap = await this.getRemoteDirFileMap(conn.host, conn.port, remoteParentDir, dirCache)
+      const remoteSize = fileMap?.get(fileNameLower)
+      const alreadySynced =
+        remoteSize !== undefined &&
+        (isTranscode ? remoteSize > 1024 : remoteSize === track.fileSize)
+
+      if (alreadySynced) {
+        skippedCount++
+        skippedBytes += estimatedSize
+      } else {
+        toCopy.push({
+          libraryTrackId: track.id,
+          title: track.title,
+          artist: track.artist,
+          album: track.album,
+          sourcePath: track.filePath,
+          destRelativePath: relPosix,
+          destFullPath,
+          fileSize: estimatedSize,
+          action: 'copy'
+        })
+        toCopyBytes += estimatedSize
+      }
+    }
+
+    const desiredBasePaths = new Set(
+      [...desiredRelPaths].map((rel) => {
+        const extLen = path.posix.extname(rel).length
+        return extLen > 0 ? rel.slice(0, -extLen).toLowerCase() : rel.toLowerCase()
+      })
+    )
+
+    const toRemoveRelativePaths: string[] = []
+    const manifest = await this.readWifiManifest(conn.host, conn.port, remoteRoot)
+    if (manifest && Array.isArray(manifest.syncedRelativePaths)) {
+      for (const oldRel of manifest.syncedRelativePaths) {
+        if (desiredRelPaths.has(oldRel)) continue
+        const extLen = path.posix.extname(oldRel).length
+        const oldBase = (extLen > 0 ? oldRel.slice(0, -extLen) : oldRel).toLowerCase()
+        const isStaleFormatSibling = desiredBasePaths.has(oldBase)
+        if (profile.mirrorDeletions || isStaleFormatSibling) {
+          const oldParent = path.posix.dirname(oldRel)
+          const oldRemoteDir =
+            oldParent === '.' ? remoteRoot : joinRemoteRelPath(remoteRoot, `${oldParent}/`)
+          const oldNameLower = path.posix.basename(oldRel).toLowerCase()
+          const oldMap = await this.getRemoteDirFileMap(conn.host, conn.port, oldRemoteDir, dirCache)
+          if (oldMap && oldMap.has(oldNameLower)) {
+            toRemoveRelativePaths.push(oldRel)
+          }
+        }
+      }
+    }
+
+    return {
+      profileId,
+      targetPath: displayTarget,
+      targetAvailable: true,
+      toCopy,
+      skippedCount,
+      skippedBytes,
+      toCopyBytes,
+      totalSelectedCount: tracks.length,
+      toRemoveRelativePaths,
+      playlistsToExport: playlistsToExport.length,
+      insufficientSpace: false
+    }
+  }
+
   public async computeSyncPlan(profileId: string): Promise<SyncPlan> {
     const profile = this.getProfiles().find((p) => p.id === profileId)
     if (!profile) throw new Error('DAP Sync profile not found')
 
     const { tracks, playlistsToExport } = this.resolveSelectedTracks(profile)
+
+    if (profile.transportMode === 'hiby-wifi') {
+      return this.computeWifiSyncPlan(profile, tracks, playlistsToExport)
+    }
 
     if (!profile.targetPath) {
       return {
@@ -377,6 +596,7 @@ export class DapSyncService {
   public cancelSync(): void {
     if (this.progress.active) {
       this.cancelRequested = true
+      this.syncAbortController?.abort()
     }
   }
 
@@ -389,6 +609,7 @@ export class DapSyncService {
     if (!profile) throw new Error('DAP Sync profile not found')
 
     this.cancelRequested = false
+    this.syncAbortController = new AbortController()
     this.emitProgress({
       active: true,
       profileId,
@@ -400,6 +621,11 @@ export class DapSyncService {
     })
 
     try {
+      if (profile.transportMode === 'hiby-wifi') {
+        await this.startWifiSync(profile)
+        return
+      }
+
       const plan = await this.computeSyncPlan(profileId)
       if (!plan.targetAvailable) {
         throw new Error(plan.warning || 'Target directory is not accessible.')
@@ -608,6 +834,15 @@ export class DapSyncService {
         exportedPlaylists
       })
     } catch (err: unknown) {
+      if (this.cancelRequested) {
+        this.emitProgress({
+          ...this.progress,
+          active: false,
+          profileId,
+          stage: 'cancelled'
+        })
+        return
+      }
       const msg = err instanceof Error ? err.message : String(err)
       this.emitProgress({
         ...this.progress,
@@ -617,7 +852,286 @@ export class DapSyncService {
         error: msg
       })
       throw err
+    } finally {
+      this.syncAbortController = null
     }
+  }
+
+  private async startWifiSync(profile: DapProfile): Promise<void> {
+    const profileId = profile.id
+    const conn = await this.hibyWifi.testConnection(profile.wifiHost || '', profile.wifiPort || 4399)
+    if (!conn.reachable) {
+      throw new Error(conn.error || 'HiBy R1 is not reachable on Wi-Fi.')
+    }
+
+    const remoteRoot = resolveRemoteTargetRoot(conn.sdRoot, profile.wifiBasePath)
+    const { tracks, playlistsToExport } = this.resolveSelectedTracks(profile)
+    const plan = await this.computeWifiSyncPlan(profile, tracks, playlistsToExport)
+    if (!plan.targetAvailable) {
+      throw new Error(plan.warning || 'HiBy R1 Wi-Fi target is unavailable.')
+    }
+
+    const createdDirs = new Set<string>()
+    await this.hibyWifi.ensureRemoteDirHierarchy(
+      conn.host,
+      conn.port,
+      conn.sdRoot,
+      remoteRoot,
+      createdDirs
+    )
+
+    let completedFiles = 0
+    let copiedBytes = 0
+    const totalFiles = plan.toCopy.length
+    const totalBytes = plan.toCopyBytes
+
+    this.emitProgress({
+      active: true,
+      profileId,
+      stage: 'copying',
+      completedFiles,
+      totalFiles,
+      copiedBytes,
+      totalBytes
+    })
+
+    for (const item of plan.toCopy) {
+      if (this.cancelRequested) {
+        this.emitProgress({
+          active: false,
+          profileId,
+          stage: 'cancelled',
+          completedFiles,
+          totalFiles,
+          copiedBytes,
+          totalBytes
+        })
+        return
+      }
+
+      const trackLabel = `${item.artist} - ${item.title}`
+      this.emitProgress({
+        active: true,
+        profileId,
+        stage: 'copying',
+        completedFiles,
+        totalFiles,
+        copiedBytes,
+        totalBytes,
+        currentTrackTitle: trackLabel
+      })
+
+      const parentPosix = path.posix.dirname(item.destRelativePath)
+      const remoteDestDir =
+        parentPosix === '.' ? remoteRoot : joinRemoteRelPath(remoteRoot, `${parentPosix}/`)
+      const destFilename = path.posix.basename(item.destRelativePath)
+
+      await this.hibyWifi.ensureRemoteDirHierarchy(
+        conn.host,
+        conn.port,
+        conn.sdRoot,
+        remoteDestDir,
+        createdDirs
+      )
+
+      const srcExt = path.extname(item.sourcePath).toLowerCase()
+      const destExt = path.posix.extname(destFilename).toLowerCase()
+      const itemStartBytes = copiedBytes
+
+      if (
+        profile.transcodeFormat &&
+        profile.transcodeFormat !== 'original' &&
+        srcExt !== destExt
+      ) {
+        const tmpFile = path.join(
+          os.tmpdir(),
+          `dap-wifi-${Date.now()}-${crypto.randomUUID().slice(0, 8)}${destExt}`
+        )
+        try {
+          await this.transcodeTrackForDap(
+            item.sourcePath,
+            tmpFile,
+            profile.transcodeFormat,
+            profile.transcodeBitrate || '256k'
+          )
+          await this.hibyWifi.uploadFile(
+            conn.host,
+            conn.port,
+            remoteDestDir,
+            destFilename,
+            tmpFile,
+            (deltaBytes) => {
+              copiedBytes = Math.min(itemStartBytes + item.fileSize, copiedBytes + deltaBytes)
+              this.emitProgress({
+                active: true,
+                profileId,
+                stage: 'copying',
+                completedFiles,
+                totalFiles,
+                copiedBytes: Math.min(totalBytes, copiedBytes),
+                totalBytes,
+                currentTrackTitle: trackLabel
+              })
+            },
+            this.syncAbortController?.signal
+          )
+          copiedBytes = Math.min(totalBytes, itemStartBytes + item.fileSize)
+        } finally {
+          await fsp.unlink(tmpFile).catch(() => {})
+        }
+      } else {
+        await this.hibyWifi.uploadFile(
+          conn.host,
+          conn.port,
+          remoteDestDir,
+          destFilename,
+          item.sourcePath,
+          (deltaBytes) => {
+            copiedBytes += deltaBytes
+            this.emitProgress({
+              active: true,
+              profileId,
+              stage: 'copying',
+              completedFiles,
+              totalFiles,
+              copiedBytes: Math.min(totalBytes, copiedBytes),
+              totalBytes,
+              currentTrackTitle: trackLabel
+            })
+          },
+          this.syncAbortController?.signal
+        )
+      }
+
+      // Upload .lrc lyrics sidecar if present alongside the library track
+      const srcLrc = getLrcPathForAudio(item.sourcePath)
+      if (fs.existsSync(srcLrc)) {
+        const lrcName = `${path.posix.basename(destFilename, path.posix.extname(destFilename))}.lrc`
+        const lrcBuf = await fsp.readFile(srcLrc).catch(() => null)
+        if (lrcBuf) {
+          await this.hibyWifi
+            .uploadBuffer(conn.host, conn.port, remoteDestDir, lrcName, lrcBuf)
+            .catch(() => {})
+        }
+      }
+
+      completedFiles++
+    }
+
+    const relPathByTrackId = new Map<string, string>()
+    for (const t of tracks) {
+      const ext = this.getDestExtension(t.filePath, t.format, profile)
+      const relPosix = buildRelativeMusicPath(
+        {
+          artist: t.artist,
+          album: t.album,
+          title: t.title,
+          trackNumber: t.trackNumber,
+          isSingle: t.isSingle
+        },
+        ext,
+        profile.folderTemplate
+      )
+      relPathByTrackId.set(t.id, relPosix)
+    }
+
+    let removedFiles = 0
+    if (plan.toRemoveRelativePaths.length > 0) {
+      this.emitProgress({
+        active: true,
+        profileId,
+        stage: 'cleaning',
+        completedFiles,
+        totalFiles,
+        copiedBytes,
+        totalBytes
+      })
+
+      for (const rel of plan.toRemoveRelativePaths) {
+        const remoteFile = joinRemoteRelPath(remoteRoot, rel)
+        await this.hibyWifi.deletePath(conn.host, conn.port, remoteFile).catch(() => {})
+        removedFiles++
+      }
+    }
+
+    let exportedPlaylists = 0
+    if (profile.exportM3u8 && playlistsToExport.length > 0) {
+      this.emitProgress({
+        active: true,
+        profileId,
+        stage: 'playlists',
+        completedFiles,
+        totalFiles,
+        copiedBytes,
+        totalBytes
+      })
+
+      const remotePlaylistsDir = joinRemoteRelPath(remoteRoot, 'Playlists/')
+      await this.hibyWifi.ensureRemoteDirHierarchy(
+        conn.host,
+        conn.port,
+        conn.sdRoot,
+        remotePlaylistsDir,
+        createdDirs
+      )
+
+      for (const pl of playlistsToExport) {
+        const lines = ['#EXTM3U']
+        for (const tid of pl.trackIds) {
+          const rel = relPathByTrackId.get(tid)
+          if (rel) {
+            const track = this.libraryService.getTrackById(tid)
+            if (track) {
+              lines.push(`#EXTINF:${track.durationSec || -1},${track.artist} - ${track.title}`)
+            }
+            lines.push(`../${rel}`)
+          }
+        }
+        if (lines.length > 1) {
+          const m3uName = `${sanitizePathSegment(pl.name, 'Playlist')}.m3u8`
+          await this.hibyWifi.uploadBuffer(
+            conn.host,
+            conn.port,
+            remotePlaylistsDir,
+            m3uName,
+            lines.join('\n') + '\n'
+          )
+          exportedPlaylists++
+        }
+      }
+    }
+
+    const prevManifest = await this.readWifiManifest(conn.host, conn.port, remoteRoot)
+    const nextManifestPaths = profile.mirrorDeletions
+      ? [...relPathByTrackId.values()]
+      : [...new Set([...(prevManifest?.syncedRelativePaths || []), ...relPathByTrackId.values()])]
+
+    const manifest: DapManifest = {
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      syncedRelativePaths: nextManifestPaths
+    }
+    await this.hibyWifi.uploadBuffer(
+      conn.host,
+      conn.port,
+      remoteRoot,
+      MANIFEST_FILENAME,
+      JSON.stringify(manifest, null, 2)
+    )
+
+    await this.saveProfile({ ...profile, lastSyncedAt: new Date().toISOString() })
+
+    this.emitProgress({
+      active: false,
+      profileId,
+      stage: 'completed',
+      completedFiles,
+      totalFiles,
+      copiedBytes: totalBytes,
+      totalBytes,
+      removedFiles,
+      exportedPlaylists
+    })
   }
 
   private async copyFileWithProgress(

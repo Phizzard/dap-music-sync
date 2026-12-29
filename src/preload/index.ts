@@ -111,6 +111,8 @@ const api: ElectronApi = {
     ipcRenderer.invoke('dap:saveProfile', profile),
   deleteDapProfile: (profileId: string) => ipcRenderer.invoke('dap:deleteProfile', profileId),
   listMountedVolumes: () => ipcRenderer.invoke('dap:listVolumes'),
+  testHibyWifi: (host: string, port?: number) => ipcRenderer.invoke('dap:testWifi', host, port),
+  discoverHibyWifi: () => ipcRenderer.invoke('dap:discoverWifi'),
   computeSyncPlan: (profileId: string) => ipcRenderer.invoke('dap:computePlan', profileId),
   startDapSync: (profileId: string) => ipcRenderer.invoke('dap:startSync', profileId),
   cancelDapSync: () => ipcRenderer.invoke('dap:cancelSync'),

@@ -218,6 +218,10 @@ export function registerIpcHandlers(services: {
   )
   ipcMain.handle('dap:deleteProfile', (_e, profileId: string) => dapSync.deleteProfile(profileId))
   ipcMain.handle('dap:listVolumes', () => dapSync.listMountedVolumes())
+  ipcMain.handle('dap:testWifi', (_e, host: string, port?: number) =>
+    dapSync.testWifiConnection(host, port)
+  )
+  ipcMain.handle('dap:discoverWifi', () => dapSync.discoverWifiDevices())
   ipcMain.handle('dap:computePlan', (_e, profileId: string) => dapSync.computeSyncPlan(profileId))
   ipcMain.handle('dap:startSync', (_e, profileId: string) => dapSync.startSync(profileId))
   ipcMain.handle('dap:cancelSync', () => dapSync.cancelSync())
