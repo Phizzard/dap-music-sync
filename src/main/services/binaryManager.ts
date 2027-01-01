@@ -247,10 +247,14 @@ export class BinaryManager {
   private async downloadYtdlp(): Promise<void> {
     const assetName =
       process.platform === 'win32'
-        ? 'yt-dlp.exe'
+        ? process.arch === 'arm64'
+          ? 'yt-dlp_arm64.exe'
+          : 'yt-dlp.exe'
         : process.platform === 'darwin'
           ? 'yt-dlp_macos'
-          : 'yt-dlp_linux'
+          : process.arch === 'arm64'
+            ? 'yt-dlp_linux_aarch64'
+            : 'yt-dlp_linux'
 
     const url = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${assetName}`
     const dest = path.join(this.managedBinDir, this.getExeName('yt-dlp'))
@@ -278,8 +282,10 @@ export class BinaryManager {
 
   private async downloadFfmpeg(): Promise<void> {
     const platform = process.platform // win32, darwin, linux
-    const arch = process.arch === 'arm64' ? 'arm64' : 'x64'
-    const url = `https://github.com/eugeneware/ffmpeg-static/releases/latest/download/${platform}-${arch}.gz`
+    // ffmpeg-static publishes ffmpeg-win32-x64.gz (works on x64 and ARM64 Windows via emulation),
+    // ffmpeg-darwin-{x64,arm64}.gz, and ffmpeg-linux-{x64,arm64}.gz
+    const arch = platform === 'win32' ? 'x64' : process.arch === 'arm64' ? 'arm64' : 'x64'
+    const url = `https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-${platform}-${arch}.gz`
     const dest = path.join(this.managedBinDir, this.getExeName('ffmpeg'))
 
     this.emitProgress({
@@ -337,9 +343,17 @@ export class BinaryManager {
   ): Promise<void> {
     const tmpPath = `${destPath}.download`
     return new Promise((resolve, reject) => {
+      let settled = false
+      const fail = (err: unknown): void => {
+        if (settled) return
+        settled = true
+        fs.unlink(tmpPath, () => {})
+        reject(err instanceof Error ? err : new Error(String(err)))
+      }
+
       const request = (targetUrl: string, redirects = 0): void => {
         if (redirects > 8) {
-          reject(new Error('Too many redirects while downloading binary'))
+          fail(new Error('Too many redirects while downloading binary'))
           return
         }
         https
@@ -360,7 +374,7 @@ export class BinaryManager {
               }
               if (res.statusCode !== 200) {
                 res.resume()
-                reject(new Error(`HTTP ${res.statusCode} downloading ${targetUrl}`))
+                fail(new Error(`HTTP ${res.statusCode} downloading ${targetUrl}`))
                 return
               }
 
@@ -375,27 +389,30 @@ export class BinaryManager {
               })
 
               const fileOut = fs.createWriteStream(tmpPath)
-              const streamChain = gunzip ? res.pipe(zlib.createGunzip()).pipe(fileOut) : res.pipe(fileOut)
+              res.on('error', fail)
+              fileOut.on('error', fail)
 
-              streamChain.on('finish', async () => {
+              if (gunzip) {
+                const gunzipStream = zlib.createGunzip()
+                gunzipStream.on('error', fail)
+                res.pipe(gunzipStream).pipe(fileOut)
+              } else {
+                res.pipe(fileOut)
+              }
+
+              fileOut.on('finish', async () => {
+                if (settled) return
                 try {
                   await fsp.rename(tmpPath, destPath)
+                  settled = true
                   resolve()
                 } catch (e) {
-                  reject(e)
+                  fail(e)
                 }
-              })
-
-              streamChain.on('error', (err) => {
-                fs.unlink(tmpPath, () => {})
-                reject(err)
               })
             }
           )
-          .on('error', (err) => {
-            fs.unlink(tmpPath, () => {})
-            reject(err)
-          })
+          .on('error', fail)
       }
 
       request(url)

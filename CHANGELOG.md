@@ -2,6 +2,11 @@
 
 All notable changes to **DAP Music Sync** are documented in this file.
 
+## [1.3.1] - 2026-12-31
+
+### Fixed
+- **Binary Auto-Installer (`ffmpeg` HTTP 404)**: Fixed the `ffmpeg-static` release asset URL to include the required `ffmpeg-` filename prefix (`ffmpeg-<platform>-<arch>.gz`) and map Windows ARM64 to `ffmpeg-win32-x64.gz`, plus hardened stream error handling during binary extraction.
+
 ## [1.3.0] - 2026-12-28
 
 ### Added
