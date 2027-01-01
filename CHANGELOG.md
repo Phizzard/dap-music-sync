@@ -2,6 +2,11 @@
 
 All notable changes to **DAP Music Sync** are documented in this file.
 
+## [1.3.3] - 2026-12-31
+
+### Fixed
+- **HiBy R1 Wi-Fi Retry & Timeout Diagnostics**: Added automatic transient retries (`ETIMEDOUT` / `ECONNRESET`) across HiBy R1 HTTP requests to handle 2.4 GHz Wi-Fi power-save packet drops, increased LAN scan TCP timeout to `1200ms`, and updated timeout errors to stop blaming Windows Firewall when packets time out.
+
 ## [1.3.2] - 2026-12-31
 
 ### Fixed

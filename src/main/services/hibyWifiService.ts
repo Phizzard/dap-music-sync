@@ -82,11 +82,45 @@ export function joinRemoteRelPath(remoteRoot: string, relPosix: string): string 
 }
 
 export class HibyWifiService {
-  private httpGetText(
+  private isTransientNetworkError(err: unknown): boolean {
+    const code = (err as NodeJS.ErrnoException)?.code
+    if (
+      code === 'ETIMEDOUT' ||
+      code === 'ECONNRESET' ||
+      code === 'EPIPE' ||
+      code === 'EAI_AGAIN'
+    ) {
+      return true
+    }
+    const msg = err instanceof Error ? err.message : String(err)
+    return /timed out|socket hang up/i.test(msg)
+  }
+
+  private async withTransientRetry<T>(
+    fn: (attempt: number) => Promise<T>,
+    maxAttempts = 3,
+    delayMs = 250
+  ): Promise<T> {
+    let lastErr: unknown
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        return await fn(attempt)
+      } catch (err) {
+        lastErr = err
+        if (attempt + 1 >= maxAttempts || !this.isTransientNetworkError(err)) {
+          throw err
+        }
+        await new Promise((r) => setTimeout(r, delayMs * (attempt + 1)))
+      }
+    }
+    throw lastErr
+  }
+
+  private httpGetTextOnce(
     host: string,
     port: number,
     urlPath: string,
-    timeoutMs = 4500
+    timeoutMs: number
   ): Promise<{ status: number; body: string }> {
     return new Promise((resolve, reject) => {
       const ipVersion = net.isIP(host)
@@ -125,6 +159,19 @@ export class HibyWifiService {
     })
   }
 
+  private httpGetText(
+    host: string,
+    port: number,
+    urlPath: string,
+    timeoutMs = 4500,
+    maxAttempts = 3
+  ): Promise<{ status: number; body: string }> {
+    return this.withTransientRetry(
+      (attempt) => this.httpGetTextOnce(host, port, urlPath, timeoutMs + attempt * 2000),
+      maxAttempts
+    )
+  }
+
   /**
    * HiBy's stock CGI download endpoint occasionally emits `Content-Length: 0` while still
    * streaming the real file bytes over the socket. Using HTTP/1.0 over a raw TCP socket
@@ -136,64 +183,70 @@ export class HibyWifiService {
     remoteFilePath: string,
     timeoutMs = 8000
   ): Promise<Buffer | null> {
-    return new Promise((resolve, reject) => {
-      const ipVersion = net.isIP(host)
-      const socket = net.createConnection({
-        host,
-        port,
-        family: ipVersion === 0 ? 4 : undefined
-      })
-      const chunks: Buffer[] = []
-      let finished = false
+    return this.withTransientRetry(
+      () =>
+        new Promise<Buffer | null>((resolve, reject) => {
+          const ipVersion = net.isIP(host)
+          const socket = net.createConnection({
+            host,
+            port,
+            family: ipVersion === 0 ? 4 : undefined
+          })
+          const chunks: Buffer[] = []
+          let finished = false
 
-      const timer = setTimeout(() => {
-        if (!finished) {
-          finished = true
-          socket.destroy()
-          reject(new Error('Wi-Fi download timed out'))
-        }
-      }, timeoutMs)
+          const timer = setTimeout(() => {
+            if (!finished) {
+              finished = true
+              socket.destroy()
+              const err = new Error('Wi-Fi download timed out') as NodeJS.ErrnoException
+              err.code = 'ETIMEDOUT'
+              reject(err)
+            }
+          }, timeoutMs)
 
-      const finish = (fn: () => void): void => {
-        if (finished) return
-        finished = true
-        clearTimeout(timer)
-        fn()
-      }
-
-      socket.on('connect', () => {
-        const reqPath = `/download?path=${encodeURIComponent(remoteFilePath)}`
-        socket.write(
-          `GET ${reqPath} HTTP/1.0\r\nHost: ${host}:${port}\r\nConnection: close\r\n\r\n`
-        )
-      })
-
-      socket.on('data', (chunk: Buffer) => chunks.push(chunk))
-
-      socket.on('end', () => {
-        finish(() => {
-          const raw = Buffer.concat(chunks)
-          const sepIdx = raw.indexOf('\r\n\r\n')
-          if (sepIdx === -1) {
-            resolve(null)
-            return
+          const finish = (fn: () => void): void => {
+            if (finished) return
+            finished = true
+            clearTimeout(timer)
+            fn()
           }
-          const headerText = raw.subarray(0, sepIdx).toString('latin1')
-          const statusLine = headerText.split('\r\n')[0] || ''
-          const statusMatch = statusLine.match(/HTTP\/\d\.\d\s+(\d{3})/)
-          const statusCode = statusMatch ? parseInt(statusMatch[1], 10) : 0
-          if (statusCode < 200 || statusCode >= 300) {
-            resolve(null)
-            return
-          }
-          resolve(raw.subarray(sepIdx + 4))
-        })
-      })
 
-      socket.on('error', (err) => {
-        finish(() => reject(err))
-      })
-    })
+          socket.on('connect', () => {
+            const reqPath = `/download?path=${encodeURIComponent(remoteFilePath)}`
+            socket.write(
+              `GET ${reqPath} HTTP/1.0\r\nHost: ${host}:${port}\r\nConnection: close\r\n\r\n`
+            )
+          })
+
+          socket.on('data', (chunk: Buffer) => chunks.push(chunk))
+
+          socket.on('end', () => {
+            finish(() => {
+              const raw = Buffer.concat(chunks)
+              const sepIdx = raw.indexOf('\r\n\r\n')
+              if (sepIdx === -1) {
+                resolve(null)
+                return
+              }
+              const headerText = raw.subarray(0, sepIdx).toString('latin1')
+              const statusLine = headerText.split('\r\n')[0] || ''
+              const statusMatch = statusLine.match(/HTTP\/\d\.\d\s+(\d{3})/)
+              const statusCode = statusMatch ? parseInt(statusMatch[1], 10) : 0
+              if (statusCode < 200 || statusCode >= 300) {
+                resolve(null)
+                return
+              }
+              resolve(raw.subarray(sepIdx + 4))
+            })
+          })
+
+          socket.on('error', (err) => {
+            finish(() => reject(err))
+          })
+        }),
+      2
+    )
   }
 
   private httpPostForm(
@@ -208,42 +261,48 @@ export class HibyWifiService {
       .join('&')
     const payload = Buffer.from(encoded, 'utf-8')
 
-    return new Promise((resolve, reject) => {
-      const ipVersion = net.isIP(host)
-      const req = http.request(
-        {
-          hostname: host,
-          port,
-          path: urlPath,
-          method: 'POST',
-          agent: false,
-          family: ipVersion === 0 ? 4 : undefined,
-          timeout: timeoutMs,
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'Content-Length': payload.length,
-            Connection: 'close'
-          }
-        },
-        (res) => {
-          const chunks: Buffer[] = []
-          res.on('data', (chunk: Buffer) => chunks.push(chunk))
-          res.on('end', () => {
-            resolve({
-              status: res.statusCode || 0,
-              body: Buffer.concat(chunks).toString('utf-8')
-            })
+    return this.withTransientRetry(
+      () =>
+        new Promise<{ status: number; body: string }>((resolve, reject) => {
+          const ipVersion = net.isIP(host)
+          const req = http.request(
+            {
+              hostname: host,
+              port,
+              path: urlPath,
+              method: 'POST',
+              agent: false,
+              family: ipVersion === 0 ? 4 : undefined,
+              timeout: timeoutMs,
+              headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Content-Length': payload.length,
+                Connection: 'close'
+              }
+            },
+            (res) => {
+              const chunks: Buffer[] = []
+              res.on('data', (chunk: Buffer) => chunks.push(chunk))
+              res.on('end', () => {
+                resolve({
+                  status: res.statusCode || 0,
+                  body: Buffer.concat(chunks).toString('utf-8')
+                })
+              })
+              res.on('error', reject)
+            }
+          )
+          req.on('timeout', () => {
+            const err = new Error(`POST ${urlPath} timed out`) as NodeJS.ErrnoException
+            err.code = 'ETIMEDOUT'
+            req.destroy(err)
           })
-          res.on('error', reject)
-        }
-      )
-      req.on('timeout', () => {
-        req.destroy(new Error(`POST ${urlPath} timed out`))
-      })
-      req.on('error', reject)
-      req.write(payload)
-      req.end()
-    })
+          req.on('error', reject)
+          req.write(payload)
+          req.end()
+        }),
+      2
+    )
   }
 
   public async listDirectory(
@@ -303,7 +362,7 @@ export class HibyWifiService {
         if (entries !== null) {
           let deviceName = 'HiBy R1'
           try {
-            const hn = await this.httpGetText(host, port, '/hostname', 2000)
+            const hn = await this.httpGetText(host, port, '/hostname', 2000, 1)
             if (hn.status >= 200 && hn.status < 300 && hn.body.trim()) {
               deviceName = hn.body.trim()
             }
@@ -358,12 +417,12 @@ export class HibyWifiService {
       sdRoot: CANDIDATE_SD_ROOTS[0],
       reachable: false,
       error: lastErrorMessage
-        ? `Could not reach HiBy R1 at ${host}:${port} (${lastErrorMessage}). Verify "Import music via WiFi" is open and check Windows Firewall / Private network settings.`
+        ? `Could not reach HiBy R1 at ${host}:${port} (${lastErrorMessage}). Make sure the HiBy R1 screen is awake on "Import music via WiFi" (2.4 GHz Wi-Fi can sleep briefly) and retry.`
         : `No HiBy Wi-Fi Transfer server responded at ${host}:${port}.`
     }
   }
 
-  private probeTcpPort(host: string, port: number, timeoutMs = 900): Promise<boolean> {
+  private probeTcpPort(host: string, port: number, timeoutMs = 1200): Promise<boolean> {
     return new Promise((resolve) => {
       const socket = net.createConnection({ host, port })
       let settled = false
@@ -441,7 +500,7 @@ export class HibyWifiService {
     const worker = async (): Promise<void> => {
       while (cursor < candidates.length) {
         const ip = candidates[cursor++]
-        if (await this.probeTcpPort(ip, port, 900)) {
+        if (await this.probeTcpPort(ip, port, 1200)) {
           openHosts.push(ip)
         }
       }
@@ -650,42 +709,50 @@ export class HibyWifiService {
     const epilogue = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf-8')
     const totalLength = preamble.length + data.length + epilogue.length
 
-    await new Promise<void>((resolve, reject) => {
-      const ipVersion = net.isIP(host)
-      const req = http.request(
-        {
-          hostname: host,
-          port,
-          path: '/upload',
-          method: 'POST',
-          agent: false,
-          family: ipVersion === 0 ? 4 : undefined,
-          timeout: 30000,
-          headers: {
-            'Content-Type': `multipart/form-data; boundary=${boundary}`,
-            'Content-Length': totalLength,
-            Connection: 'close'
-          }
-        },
-        (res) => {
-          const chunks: Buffer[] = []
-          res.on('data', (c: Buffer) => chunks.push(c))
-          res.on('end', () => {
-            const status = res.statusCode || 0
-            if (status >= 200 && status < 300) {
-              resolve()
-            } else {
-              reject(new Error(`Wi-Fi upload failed (HTTP ${status}) for ${destFilename}`))
+    await this.withTransientRetry(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const ipVersion = net.isIP(host)
+          const req = http.request(
+            {
+              hostname: host,
+              port,
+              path: '/upload',
+              method: 'POST',
+              agent: false,
+              family: ipVersion === 0 ? 4 : undefined,
+              timeout: 30000,
+              headers: {
+                'Content-Type': `multipart/form-data; boundary=${boundary}`,
+                'Content-Length': totalLength,
+                Connection: 'close'
+              }
+            },
+            (res) => {
+              const chunks: Buffer[] = []
+              res.on('data', (c: Buffer) => chunks.push(c))
+              res.on('end', () => {
+                const status = res.statusCode || 0
+                if (status >= 200 && status < 300) {
+                  resolve()
+                } else {
+                  reject(new Error(`Wi-Fi upload failed (HTTP ${status}) for ${destFilename}`))
+                }
+              })
+              res.on('error', reject)
             }
+          )
+          req.on('timeout', () => {
+            const err = new Error(`Upload timed out for ${destFilename}`) as NodeJS.ErrnoException
+            err.code = 'ETIMEDOUT'
+            req.destroy(err)
           })
-          res.on('error', reject)
-        }
-      )
-      req.on('timeout', () => req.destroy(new Error(`Upload timed out for ${destFilename}`)))
-      req.on('error', reject)
-      req.write(preamble)
-      req.write(data)
-      req.end(epilogue)
-    })
+          req.on('error', reject)
+          req.write(preamble)
+          req.write(data)
+          req.end(epilogue)
+        }),
+      2
+    )
   }
 }

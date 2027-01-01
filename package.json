@@ -1,7 +1,7 @@
 {
   "name": "dap-music-sync",
   "productName": "DAP Music Sync",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "description": "DAP Music Sync — YouTube Music Downloader, Local Music Library & DAP Sync Desktop App",
   "main": "./out/main/index.js",
   "author": "Antigravity",
