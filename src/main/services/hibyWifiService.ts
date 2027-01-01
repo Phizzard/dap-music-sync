@@ -86,16 +86,22 @@ export class HibyWifiService {
     host: string,
     port: number,
     urlPath: string,
-    timeoutMs = 3500
+    timeoutMs = 4500
   ): Promise<{ status: number; body: string }> {
     return new Promise((resolve, reject) => {
+      const ipVersion = net.isIP(host)
       const req = http.request(
         {
           hostname: host,
           port,
           path: urlPath,
           method: 'GET',
-          timeout: timeoutMs
+          agent: false,
+          family: ipVersion === 0 ? 4 : undefined,
+          timeout: timeoutMs,
+          headers: {
+            Connection: 'close'
+          }
         },
         (res) => {
           const chunks: Buffer[] = []
@@ -110,7 +116,9 @@ export class HibyWifiService {
         }
       )
       req.on('timeout', () => {
-        req.destroy(new Error(`Request timed out after ${timeoutMs}ms`))
+        const err = new Error(`Connection timed out after ${timeoutMs}ms`) as NodeJS.ErrnoException
+        err.code = 'ETIMEDOUT'
+        req.destroy(err)
       })
       req.on('error', reject)
       req.end()
@@ -129,7 +137,12 @@ export class HibyWifiService {
     timeoutMs = 8000
   ): Promise<Buffer | null> {
     return new Promise((resolve, reject) => {
-      const socket = net.createConnection({ host, port })
+      const ipVersion = net.isIP(host)
+      const socket = net.createConnection({
+        host,
+        port,
+        family: ipVersion === 0 ? 4 : undefined
+      })
       const chunks: Buffer[] = []
       let finished = false
 
@@ -196,16 +209,20 @@ export class HibyWifiService {
     const payload = Buffer.from(encoded, 'utf-8')
 
     return new Promise((resolve, reject) => {
+      const ipVersion = net.isIP(host)
       const req = http.request(
         {
           hostname: host,
           port,
           path: urlPath,
           method: 'POST',
+          agent: false,
+          family: ipVersion === 0 ? 4 : undefined,
           timeout: timeoutMs,
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded',
-            'Content-Length': payload.length
+            'Content-Length': payload.length,
+            Connection: 'close'
           }
         },
         (res) => {
@@ -278,13 +295,15 @@ export class HibyWifiService {
       }
     }
 
+    let lastErrorMessage = ''
+
     for (const candidateRoot of CANDIDATE_SD_ROOTS) {
       try {
-        const entries = await this.listDirectory(host, port, candidateRoot, 2200)
+        const entries = await this.listDirectory(host, port, candidateRoot, 4500)
         if (entries !== null) {
           let deviceName = 'HiBy R1'
           try {
-            const hn = await this.httpGetText(host, port, '/hostname', 1200)
+            const hn = await this.httpGetText(host, port, '/hostname', 2000)
             if (hn.status >= 200 && hn.status < 300 && hn.body.trim()) {
               deviceName = hn.body.trim()
             }
@@ -301,15 +320,35 @@ export class HibyWifiService {
         }
       } catch (err: unknown) {
         const code = (err as NodeJS.ErrnoException)?.code
+        const msg = err instanceof Error ? err.message : String(err)
+        if (code === 'EACCES') {
+          return {
+            host,
+            port,
+            sdRoot: CANDIDATE_SD_ROOTS[0],
+            reachable: false,
+            error: `Connection to ${host}:${port} was blocked by the OS/firewall (EACCES). Allow DAP Music Sync in Windows Firewall or set your Wi-Fi network profile to Private.`
+          }
+        }
         if (code === 'ECONNREFUSED' || code === 'EHOSTUNREACH' || code === 'ENETUNREACH') {
           return {
             host,
             port,
             sdRoot: CANDIDATE_SD_ROOTS[0],
             reachable: false,
-            error: `Could not connect to ${host}:${port}. Make sure HiBy R1 is on "Import music via WiFi" and on the same Wi-Fi network.`
+            error: `Could not connect to ${host}:${port} (${code}). Make sure HiBy R1 is on "Import music via WiFi" and both devices are on the same Wi-Fi network.`
           }
         }
+        if (code === 'ENOTFOUND') {
+          return {
+            host,
+            port,
+            sdRoot: CANDIDATE_SD_ROOTS[0],
+            reachable: false,
+            error: `Could not resolve host "${host}" (ENOTFOUND). Enter the numeric IP address shown on your HiBy R1.`
+          }
+        }
+        lastErrorMessage = code ? `${code}: ${msg}` : msg
       }
     }
 
@@ -318,11 +357,13 @@ export class HibyWifiService {
       port,
       sdRoot: CANDIDATE_SD_ROOTS[0],
       reachable: false,
-      error: `No HiBy Wi-Fi Transfer server responded at ${host}:${port}.`
+      error: lastErrorMessage
+        ? `Could not reach HiBy R1 at ${host}:${port} (${lastErrorMessage}). Verify "Import music via WiFi" is open and check Windows Firewall / Private network settings.`
+        : `No HiBy Wi-Fi Transfer server responded at ${host}:${port}.`
     }
   }
 
-  private probeTcpPort(host: string, port: number, timeoutMs = 350): Promise<boolean> {
+  private probeTcpPort(host: string, port: number, timeoutMs = 900): Promise<boolean> {
     return new Promise((resolve) => {
       const socket = net.createConnection({ host, port })
       let settled = false
@@ -339,27 +380,54 @@ export class HibyWifiService {
     })
   }
 
+  private scoreInterface(ifaceName: string, ipAddress: string): number {
+    let score = 0
+    const isVirtual =
+      /vethernet|wsl|hyper-v|vmware|vmnet|virtualbox|vbox|docker|loopback|tailscale|zerotier|wireguard|openvpn|nord|tun|tap|bluetooth/i.test(
+        ifaceName
+      )
+
+    if (isVirtual) {
+      score -= 200
+    } else if (/wi-?fi|wlan|wireless|airport|^en0$|^wlp/i.test(ifaceName)) {
+      score += 100
+    } else if (/ethernet|^en\d+$|^eth\d+$/i.test(ifaceName)) {
+      score += 40
+    }
+
+    if (ipAddress.startsWith('192.168.')) score += 30
+    else if (ipAddress.startsWith('10.')) score += 15
+    else if (/^172\.(1[6-9]|2\d|3[01])\./.test(ipAddress)) score += 10
+
+    return score
+  }
+
   public async discoverDevices(port = DEFAULT_HIBY_PORT): Promise<HibyWifiDevice[]> {
     const ifaces = os.networkInterfaces()
-    const prefixes: { prefix: string; selfHost: string }[] = []
+    const prefixMap = new Map<string, { prefix: string; selfHost: string; score: number }>()
 
-    for (const entries of Object.values(ifaces)) {
+    for (const [ifaceName, entries] of Object.entries(ifaces)) {
       if (!entries) continue
       for (const info of entries) {
-        if (info.family !== 'IPv4' || info.internal) continue
-        if (info.address.startsWith('169.254.')) continue
+        const fam = String(info.family)
+        if ((fam !== 'IPv4' && fam !== '4') || info.internal) continue
+        if (info.address.startsWith('169.254.') || info.address.startsWith('127.')) continue
         const parts = info.address.split('.')
         if (parts.length !== 4) continue
         const prefix = `${parts[0]}.${parts[1]}.${parts[2]}`
-        if (!prefixes.some((p) => p.prefix === prefix)) {
-          prefixes.push({ prefix, selfHost: info.address })
+        const score = this.scoreInterface(ifaceName, info.address)
+        const existing = prefixMap.get(prefix)
+        if (!existing || score > existing.score) {
+          prefixMap.set(prefix, { prefix, selfHost: info.address, score })
         }
       }
     }
 
-    // Scan up to 2 local /24 subnets to keep discovery fast (~2s)
+    const sortedPrefixes = [...prefixMap.values()].sort((a, b) => b.score - a.score)
+
+    // Prioritize real Wi-Fi/LAN subnets over virtual adapters (WSL, Hyper-V, VMware, VPN)
     const candidates: string[] = []
-    for (const { prefix, selfHost } of prefixes.slice(0, 2)) {
+    for (const { prefix, selfHost } of sortedPrefixes.slice(0, 4)) {
       for (let i = 1; i <= 254; i++) {
         const ip = `${prefix}.${i}`
         if (ip !== selfHost) candidates.push(ip)
@@ -367,13 +435,13 @@ export class HibyWifiService {
     }
 
     const openHosts: string[] = []
-    const concurrency = 48
+    const concurrency = 24
     let cursor = 0
 
     const worker = async (): Promise<void> => {
       while (cursor < candidates.length) {
         const ip = candidates[cursor++]
-        if (await this.probeTcpPort(ip, port, 350)) {
+        if (await this.probeTcpPort(ip, port, 900)) {
           openHosts.push(ip)
         }
       }
@@ -477,16 +545,20 @@ export class HibyWifiService {
         else resolve()
       }
 
+      const ipVersion = net.isIP(host)
       const req = http.request(
         {
           hostname: host,
           port,
           path: '/upload',
           method: 'POST',
+          agent: false,
+          family: ipVersion === 0 ? 4 : undefined,
           timeout: 120000,
           headers: {
             'Content-Type': `multipart/form-data; boundary=${boundary}`,
-            'Content-Length': totalLength
+            'Content-Length': totalLength,
+            Connection: 'close'
           }
         },
         (res) => {
@@ -579,16 +651,20 @@ export class HibyWifiService {
     const totalLength = preamble.length + data.length + epilogue.length
 
     await new Promise<void>((resolve, reject) => {
+      const ipVersion = net.isIP(host)
       const req = http.request(
         {
           hostname: host,
           port,
           path: '/upload',
           method: 'POST',
+          agent: false,
+          family: ipVersion === 0 ? 4 : undefined,
           timeout: 30000,
           headers: {
             'Content-Type': `multipart/form-data; boundary=${boundary}`,
-            'Content-Length': totalLength
+            'Content-Length': totalLength,
+            Connection: 'close'
           }
         },
         (res) => {

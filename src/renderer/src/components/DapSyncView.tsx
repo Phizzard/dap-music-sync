@@ -275,18 +275,29 @@ export const DapSyncView: React.FC = () => {
     if (!activeProfile) return
     setTestingWifi(true)
     try {
-      await commitWifiDrafts()
       const parsedPort = parseInt(wifiPortDraft, 10)
       const port = !isNaN(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 4399
       const res = await window.api.testHibyWifi(wifiHostDraft, port)
       if (res.reachable) {
         setWifiHostDraft(res.host)
         setWifiPortDraft(String(res.port))
-        await updateActiveProfile({ wifiHost: res.host, wifiPort: res.port })
-        await reloadPlan(activeProfile.id)
+        const cleanBase = wifiBasePathDraft.trim()
+        const changed =
+          res.host !== (activeProfile.wifiHost || '') ||
+          res.port !== (activeProfile.wifiPort || 4399) ||
+          cleanBase !== (activeProfile.wifiBasePath ?? 'Music')
+        if (changed) {
+          await updateActiveProfile({
+            wifiHost: res.host,
+            wifiPort: res.port,
+            wifiBasePath: cleanBase
+          })
+        } else {
+          await reloadPlan(activeProfile.id)
+        }
         pushToast(`Connected to ${res.name || 'HiBy R1'} (${res.host}:${res.port})`, 'success')
       } else {
-        await reloadPlan(activeProfile.id)
+        await commitWifiDrafts()
         pushToast(res.error || 'Could not reach HiBy R1 on Wi-Fi', 'error')
       }
     } catch (err: unknown) {

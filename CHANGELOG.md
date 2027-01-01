@@ -2,6 +2,11 @@
 
 All notable changes to **DAP Music Sync** are documented in this file.
 
+## [1.3.2] - 2026-12-31
+
+### Fixed
+- **Windows HiBy R1 Wi-Fi Discovery & Connection**: Ranked physical Wi-Fi/LAN adapters ahead of Windows virtual adapters (`vEthernet`, WSL, Hyper-V, VMware, VirtualBox, VPNs) during **Scan Network for HiBy R1**, raised TCP probe & HTTP connect timeouts for Windows Wi-Fi, disabled Node HTTP keep-alive pooling (`Connection: close`) against HiBy's `thttpd` CGI server, prevented duplicate concurrent test requests, and surfaced OS/firewall (`EACCES` / `ETIMEDOUT`) diagnostics.
+
 ## [1.3.1] - 2026-12-31
 
 ### Fixed
